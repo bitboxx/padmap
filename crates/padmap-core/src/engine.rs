@@ -297,6 +297,13 @@ impl Engine {
             } else {
                 m.x = input.value.clamp(0.0, 1.0);
             }
+            // The tick stops while the stick rests, so the edge timer must end here: otherwise
+            // the next push to the edge starts with the boost of the previous one.
+            if let Some(e) = a.get("pointer").and_then(|p| p.get("edge"))
+                && m.x.hypot(m.y).min(1.0) < number(e, "from", 0.95)
+            {
+                m.edge_since = None;
+            }
             return out;
         }
         if let Some(d) = a.get("directions") {

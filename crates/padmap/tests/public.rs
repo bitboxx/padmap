@@ -635,3 +635,45 @@ fn legacy_wheel_crosses_each_120_units_across_ticks() {
         assert_eq!(steps, accumulated / 120);
     }
 }
+
+/// Drives the engine the way the daemon does: no tick while `needs_tick` is false, and the clock
+/// resumes from the wake time.
+fn daemon_ticks(engine: &mut padmap_core::Engine, from: f64, to: f64) -> i64 {
+    let mut moved = 0;
+    let mut t = from;
+    while t < to {
+        t += 4.0;
+        if !engine.needs_tick() {
+            engine.resume_clock(t);
+            continue;
+        }
+        for o in engine.tick(t) {
+            if o.event["code"] == "REL_X" {
+                moved += o.event["value"].as_i64().unwrap();
+            }
+        }
+    }
+    moved
+}
+
+#[test]
+fn edge_timer_restarts_after_rest_without_ticks() {
+    let mut c = padmap_core::parse(&std::fs::read_to_string(ENGINE).unwrap()).unwrap();
+    c.0["layers"]["base"]["pad"]["right_stick"] = json!({"pointer":{
+        "curve_px_per_s":{"power":1,"min":0,"max":100},
+        "edge":{"from":0.9,"after_ms":100,"ramp_ms":200,"max_factor":2}}});
+    let mut engine = padmap_core::Engine::new(c);
+    let stick = |x| padmap_core::Input::stick("right_stick", x, 0.0);
+    engine.input("pad", stick(1.0), 0.0);
+    // Held at the edge for a second: the boost is fully on (200 px/s).
+    assert!(daemon_ticks(&mut engine, 0.0, 1000.0) > 150);
+    engine.input("pad", stick(0.0), 1000.0);
+    assert_eq!(daemon_ticks(&mut engine, 1000.0, 2000.0), 0);
+    // A new push to the edge waits `after_ms` again: 80 ms at 100 px/s is 8 px, not 16.
+    engine.input("pad", stick(1.0), 2000.0);
+    let early = daemon_ticks(&mut engine, 2000.0, 2080.0);
+    assert!(
+        early <= 9,
+        "boost carried over from the previous push: {early} px in 80 ms"
+    );
+}

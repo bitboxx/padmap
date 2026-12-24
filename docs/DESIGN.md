@@ -160,6 +160,7 @@ Rules:
 - `smoothing_ms`: exponential smoothing of the stick input. 0 is off.
 - `edge: {from: 0.95, after_ms: 300, ramp_ms: 1000, max_factor: 2.0}`: while the magnitude stays at or
   over `from` for longer than `after_ms`, the speed grows linearly to `max_factor` over `ramp_ms`.
+  A stick input under `from` ends the hold at once, also while the engine does not tick.
 - Scroll output: REL_WHEEL_HI_RES and REL_HWHEEL_HI_RES (120 per notch) every tick with the fraction
   carried, and REL_WHEEL or REL_HWHEEL ±1 each time the carried total crosses a multiple of 120.
 - Pointer output: REL_X and REL_Y every tick with the fraction carried.
