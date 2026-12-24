@@ -217,6 +217,8 @@ test and when.
 
 | R3 | Window session loss clears the source and app and retries with a one-second backoff | fake session supervisor + GPD snapshot | fake supervisor passed; no real compositor restart |
 
+| R4 | Socket creation is owner-only at bind, live listeners are never treated as stale, and start ownership is serialized | Linux socket regression + virtual daemon | socket regression passed; virtual test pending |
+
 ## Measured reference, 22 Dec 2026
 
 Right stick on Input Remapper 2.2.1 with the presets this config ports, on-screen px/s with the flat

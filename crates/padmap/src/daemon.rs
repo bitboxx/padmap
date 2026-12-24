@@ -131,9 +131,8 @@ pub(super) fn cli(command: Option<Command>) {
             reply(v);
             return;
         }
-        if child.try_wait().ok().flatten().is_some() {
-            break;
-        }
+        // A competing starter may win ownership while our child exits.
+        let _ = child.try_wait();
         thread::sleep(Duration::from_millis(10));
     }
     let _ = child.kill();
@@ -433,6 +432,18 @@ impl Outputs {
         Ok(())
     }
 }
+fn socket_is_stale(path: &std::path::Path) -> bool {
+    UnixStream::connect(path).is_err_and(|e| e.kind() == io::ErrorKind::ConnectionRefused)
+}
+fn bind_private(path: &std::path::Path) -> io::Result<UnixListener> {
+    // Called before this process starts any threads. Restore the inherited mask afterwards.
+    let mask = unsafe { libc::umask(0o177) };
+    let result = UnixListener::bind(path);
+    unsafe {
+        libc::umask(mask);
+    }
+    result
+}
 struct SocketGuard(PathBuf);
 impl Drop for SocketGuard {
     fn drop(&mut self) {
@@ -441,10 +452,26 @@ impl Drop for SocketGuard {
 }
 fn run(path: PathBuf, config: Config) -> io::Result<()> {
     let sock = socket();
-    // Never unlink an answering instance, and never unlink a non-socket path.
+    // Hold a stable sidecar lock for the entire socket lifetime (never unlink the lock inode).
+    use std::os::fd::AsRawFd;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .open(sock.with_extension("sock.lock"))?;
+    // SAFETY: lock owns this descriptor until run returns.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } < 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            "daemon start already owned",
+        ));
+    }
+    // Never unlink a listening instance, and never unlink a non-socket path.
     if let Ok(meta) = fs::symlink_metadata(&sock) {
         use std::os::unix::fs::FileTypeExt;
-        if !meta.file_type().is_socket() || request("status").is_ok() {
+        if !meta.file_type().is_socket() || !socket_is_stale(&sock) {
             return Err(io::Error::new(
                 io::ErrorKind::AddrInUse,
                 "socket path already in use",
@@ -452,7 +479,7 @@ fn run(path: PathBuf, config: Config) -> io::Result<()> {
         }
         fs::remove_file(&sock)?;
     }
-    let listener = UnixListener::bind(&sock)?;
+    let listener = bind_private(&sock)?;
     let _socket_guard = SocketGuard(sock.clone());
     fs::set_permissions(sock, fs::Permissions::from_mode(0o600))?;
     let (tx, rx) = mpsc::channel();
@@ -717,4 +744,24 @@ fn run(path: PathBuf, config: Config) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    #[test]
+    fn listening_socket_is_not_stale_before_accept_thread_starts() {
+        let path = std::env::temp_dir().join(format!("padmap-review-{}.sock", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let listener = bind_private(&path).unwrap();
+        // A second starter must not remove this socket just because nobody answers status yet.
+        assert!(!socket_is_stale(&path));
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        drop(listener);
+        assert!(socket_is_stale(&path));
+        fs::remove_file(path).unwrap();
+    }
 }
