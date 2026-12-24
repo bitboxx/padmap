@@ -1,0 +1,4 @@
+# Match input-device attributes on the same input parent. Never grant the input0 keyboard.
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{id/vendor}=="2f24", ATTRS{id/product}=="0135", ATTRS{phys}=="*/input1", TAG+="uaccess"
+# Physical Xbox 360 pad, managed by xpad (not another remapper's virtual pad).
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{id/vendor}=="045e", ATTRS{id/product}=="028e", ENV{ID_INPUT_JOYSTICK}=="1", DEVPATH!="/devices/virtual/*", TAG+="uaccess"
