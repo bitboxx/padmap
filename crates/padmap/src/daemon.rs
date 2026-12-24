@@ -808,3 +808,79 @@ mod epoch_tests {
         assert!(!current_epoch(2, 3));
     }
 }
+
+#[cfg(test)]
+mod scaling_tests {
+    use super::*;
+    fn fake_device() -> Device {
+        let (controls, _) = mpsc::channel();
+        let (wake, _) = UnixStream::pair().unwrap();
+        Device {
+            epoch: 0,
+            id: "pad".into(),
+            info: DeviceInfo {
+                node: PathBuf::new(),
+                name: String::new(),
+                phys: String::new(),
+                vendor: 0,
+                product: 0,
+                virtual_device: true,
+            },
+            controls,
+            wake,
+            handle: None,
+            grabbed: false,
+            axes: [
+                (0, evdev::AbsInfo::new(0, -32768, 32767, 0, 0, 0)),
+                (2, evdev::AbsInfo::new(0, 0, 255, 0, 0, 0)),
+            ]
+            .into_iter()
+            .collect(),
+            values: BTreeMap::new(),
+        }
+    }
+    #[test]
+    fn xpad_absinfo_endpoints_rest_trigger_and_hat() {
+        let mut d = fake_device();
+        for (raw, expected) in [(-32768, -1.0), (-1, 0.0), (0, 0.0), (32767, 1.0)] {
+            d.values.insert(0, raw);
+            assert_eq!(d.scale(0, false), expected);
+        }
+        for (raw, expected) in [(0, 0.0), (128, 128.0 / 255.0), (255, 1.0)] {
+            d.values.insert(2, raw);
+            assert_eq!(d.scale(2, true), expected);
+        }
+        for code in [16, 17] {
+            for value in [-1, 0, 1] {
+                let inputs = d.translate(
+                    RawEvent {
+                        event_type: 3,
+                        code,
+                        value,
+                    },
+                    false,
+                );
+                assert_eq!(inputs[0].value, f64::from(value < 0));
+                assert_eq!(inputs[1].value, f64::from(value > 0));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod open_findings {
+    #[test]
+    #[ignore = "Open: Outputs::emit buffers releases until after synchronous grab changes"]
+    fn passthrough_writes_releases_before_ungrab() {
+        // Current emit handles a grab event before flushing the preceding release batch.
+        let source = include_str!("daemon.rs");
+        let emit = source
+            .split("impl Outputs {")
+            .nth(1)
+            .unwrap()
+            .split("fn socket_is_stale")
+            .next()
+            .unwrap();
+        assert!(emit.find("self.keyboard.write").unwrap() < emit.find("d.grab").unwrap());
+    }
+}

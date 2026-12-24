@@ -243,3 +243,20 @@ mod recovery_tests {
         assert!(matches!(updates[1], Update::Active(None)));
     }
 }
+
+#[cfg(test)]
+mod open_findings {
+    #[test]
+    #[ignore = "Open: registry GlobalRemove is ignored while Wayland connection remains alive"]
+    fn registry_removal_clears_window_source() {
+        let source = include_str!("window.rs");
+        let dispatch = source
+            .split("impl Dispatch<wl_registry::WlRegistry, ()> for State")
+            .nth(1)
+            .unwrap()
+            .split("impl Dispatch<wm::")
+            .next()
+            .unwrap();
+        assert!(dispatch.contains("GlobalRemove"));
+    }
+}

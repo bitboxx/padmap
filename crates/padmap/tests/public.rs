@@ -602,3 +602,50 @@ fn workspace_members_inherit_metadata() {
         assert!(manifest.contains("rust-version.workspace = true"));
     }
 }
+
+#[test]
+fn legacy_wheel_crosses_each_120_units_across_ticks() {
+    for (app, events) in [
+        ("base", vec![button(0, "rt", 0.13), end(2000)]),
+        ("scroll", vec![stick(0, "left_stick", 0.61, 0.0), end(2000)]),
+    ] {
+        let output = sim(app, &events);
+        let horizontal = app == "scroll";
+        let hi = if horizontal {
+            "REL_HWHEEL_HI_RES"
+        } else {
+            "REL_WHEEL_HI_RES"
+        };
+        let lo = if horizontal {
+            "REL_HWHEEL"
+        } else {
+            "REL_WHEEL"
+        };
+        let mut accumulated = 0_i64;
+        let mut steps = 0_i64;
+        for event in output {
+            if event["code"] == hi {
+                accumulated += event["value"].as_i64().unwrap();
+            }
+            if event["code"] == lo {
+                steps += event["value"].as_i64().unwrap();
+                assert_eq!(steps, accumulated / 120);
+            }
+        }
+        assert_eq!(steps, accumulated / 120);
+    }
+}
+
+#[test]
+#[ignore = "Open privacy/diagnostics contract conflict: C6 requires echoing invalid chord names"]
+fn diagnostics_do_not_echo_key_material() {
+    let text = std::fs::read_to_string(ENGINE)
+        .unwrap()
+        .replace("key: E", "key: Ctrl+REVIEW_PRIVATE_KEY");
+    let errors = padmap_core::parse(&text).unwrap_err();
+    assert!(
+        !serde_json::to_string(&errors)
+            .unwrap()
+            .contains("REVIEW_PRIVATE_KEY")
+    );
+}

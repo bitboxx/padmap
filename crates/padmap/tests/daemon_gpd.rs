@@ -253,7 +253,13 @@ fn d1_to_d8_daemon_virtual() {
         kwin.set_enabled(&p, false).unwrap();
         assert!(!kwin.enabled(&p).unwrap());
     }
-    let first = test.start();
+    let (first, competing) = thread::scope(|scope| {
+        let other = scope.spawn(|| test.ok(&["start"]));
+        let first = test.ok(&["start"]);
+        (first, other.join().unwrap())
+    });
+    test.pid = Some(first["pid"].as_u64().unwrap() as u32);
+    assert_eq!(first["pid"], competing["pid"]);
     let pid = test.pid.unwrap();
     let second = test.ok(&["start"]);
     assert_eq!(first["pid"], second["pid"]);
@@ -339,6 +345,22 @@ fn d1_to_d8_daemon_virtual() {
             .all(|d| d["grabbed"] == false)
     );
     emit(&mut pad, 1, 304, 0);
+    // Reconnect during disable must stay ungrabbed, and cannot forward raw input.
+    drop(pad);
+    let mut pad = crate::pad("padmap-test pad");
+    let disabled_node = node(&mut pad);
+    wait(|| {
+        test.status()["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["node"] == disabled_node.to_str().unwrap() && d["grabbed"] == false)
+            .then_some(())
+    });
+    emit(&mut pad, 1, 304, 1);
+    emit(&mut pad, 1, 304, 0);
+    thread::sleep(Duration::from_millis(30));
+    assert!(drain(&mut keyboard).is_empty());
     test.ok(&["enable"]);
     let old_hash = test.status()["config_hash"].clone();
     fs::write(&path, "version: wrong\n").unwrap();
