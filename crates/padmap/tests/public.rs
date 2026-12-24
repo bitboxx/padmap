@@ -635,17 +635,3 @@ fn legacy_wheel_crosses_each_120_units_across_ticks() {
         assert_eq!(steps, accumulated / 120);
     }
 }
-
-#[test]
-#[ignore = "Open privacy/diagnostics contract conflict: C6 requires echoing invalid chord names"]
-fn diagnostics_do_not_echo_key_material() {
-    let text = std::fs::read_to_string(ENGINE)
-        .unwrap()
-        .replace("key: E", "key: Ctrl+REVIEW_PRIVATE_KEY");
-    let errors = padmap_core::parse(&text).unwrap_err();
-    assert!(
-        !serde_json::to_string(&errors)
-            .unwrap()
-            .contains("REVIEW_PRIVATE_KEY")
-    );
-}

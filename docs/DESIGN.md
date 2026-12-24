@@ -44,8 +44,12 @@ CLI ──> Unix socket ──> daemon
 - **Safety.** If the daemon dies, the kernel drops its grabs and its virtual devices, so the raw pad
   works again and no key stays pressed. On every layer change, app change, disable, stop and device
   loss, the engine first releases every output it holds.
-- **Privacy.** padmap never opens a device the config does not name, and never logs a key event of
-  any device. Debug output counts events; it does not print them.
+- **Privacy.** padmap never opens an input device the config does not name. Input event data
+  (what was pressed or moved, including key/button codes and axis values) and window titles never
+  appear in logs, errors or panic messages. Debug output counts events; it does not print them.
+  The config's own key names may appear in `check` and `reload` errors, as row C6 requires.
+  The daemon's descriptors are the configured input nodes, uinput, its sockets, its log, inotify
+  and its lock file.
 
 ## Code layout
 
@@ -219,14 +223,14 @@ test and when.
 | R5 | Reader messages carry a grab/open epoch so queued input or loss from a retired reader cannot affect a new session | epoch regression + virtual daemon | passed; guard-only race test |
 | R6 | KWin Active(None) is applied only after 50 ms without a replacement app id; app ids apply immediately and source loss clears immediately | controllable-clock daemon/engine regression | `absent_app_waits_50ms_and_replacement_is_immediate` passed after runtime failure |
 
-### Open review findings
+### Settled review findings
 
 - Release-before-ungrab is repaired: both output batches, including SYN_REPORT, finish before
   the grab controller runs, even if ungrab fails (`passthrough_writes_releases_before_ungrab`).
 - Live removal of the bound window-management registry global clears windows, source and app;
   reannouncement binds again (`registry_removal_clears_window_source`, fake registry regression).
-- C6 requires echoing invalid chord names, conflicting with a universal no-key-material-in-errors
-  privacy interpretation (`diagnostics_do_not_echo_key_material`, ignored). Config/CLI unchanged.
+- Finding 7 was a false alarm: C6's config key-name diagnostics do not expose input event data.
+  The contradictory ignored test was removed; config parsing and the CLI contract are unchanged.
 
 ## Measured reference, 22 Dec 2026
 
