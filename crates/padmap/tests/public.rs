@@ -93,12 +93,34 @@ fn c2_schema() {
     let validator = jsonschema::validator_for(&s).unwrap();
     let example = padmap_core::parse(&std::fs::read_to_string(EXAMPLE).unwrap()).unwrap();
     assert!(validator.is_valid(&example.0));
-    // Structural broken fixtures are decoded independently of padmap's validator.
-    for v in [
-        json!({"version":2,"devices":{},"layers":{}}),
-        json!({"version":1,"devices":{"pad":{"kind":"gamepad","match":{"name":"x"}}},"layers":{"base":{"pad":{"a":{"mouse":"invalid"}}}}}),
+    fn decode(y: &yaml_rust2::Yaml) -> Value {
+        use yaml_rust2::Yaml;
+        match y {
+            Yaml::Hash(h) => Value::Object(
+                h.iter()
+                    .map(|(k, v)| (k.as_str().unwrap().into(), decode(v)))
+                    .collect(),
+            ),
+            Yaml::Array(a) => Value::Array(a.iter().map(decode).collect()),
+            Yaml::String(s) => json!(s),
+            Yaml::Integer(n) => json!(n),
+            Yaml::Real(s) => json!(s.parse::<f64>().unwrap()),
+            Yaml::Boolean(b) => json!(b),
+            _ => Value::Null,
+        }
+    }
+    for fixture in [
+        "broken-fields.yaml",
+        "broken-types.yaml",
+        "broken-semantic.yaml",
     ] {
-        assert!(!validator.is_valid(&v));
+        let text = std::fs::read_to_string(format!(
+            "{}/tests/fixtures/{fixture}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let yaml = yaml_rust2::YamlLoader::load_from_str(&text).unwrap();
+        assert!(!validator.is_valid(&decode(&yaml[0])), "{fixture}");
     }
 }
 #[test]
@@ -350,4 +372,75 @@ fn forwarding_and_stubs() {
         assert_eq!(c, 1);
         assert_eq!(v, [json!({"ok":false,"error":"not built yet"})]);
     }
+}
+
+#[test]
+fn layer_threshold_hysteresis_regression() {
+    let mut c = padmap_core::parse(&std::fs::read_to_string(ENGINE).unwrap()).unwrap();
+    c.0["layers"]["base"]["pad"]["lt"] = json!({"layer":"other","threshold":0.5});
+    let mut engine = padmap_core::Engine::new(c);
+    engine.input("pad", padmap_core::Input::button("lt", 0.5), 0.0);
+    assert_eq!(engine.active_layer(), "other");
+    engine.input("pad", padmap_core::Input::button("lt", 0.48), 1.0);
+    assert_eq!(engine.active_layer(), "other");
+    engine.input("pad", padmap_core::Input::button("lt", 0.479), 2.0);
+    assert_eq!(engine.active_layer(), "base");
+}
+#[test]
+fn directions_layer_regression() {
+    let mut c = padmap_core::parse(&std::fs::read_to_string(ENGINE).unwrap()).unwrap();
+    c.0["layers"]["base"]["pad"]["left_stick"]["directions"]["up"] = json!({"layer":"other"});
+    let mut engine = padmap_core::Engine::new(c);
+    engine.input(
+        "pad",
+        padmap_core::Input::stick("left_stick", 0.0, -0.5),
+        0.0,
+    );
+    assert_eq!(engine.active_layer(), "other");
+    engine.input(
+        "pad",
+        padmap_core::Input::stick("left_stick", 0.0, 0.0),
+        1.0,
+    );
+    assert_eq!(engine.active_layer(), "base");
+}
+#[test]
+fn c1_mixed_semantic_and_structural() {
+    let text = std::fs::read_to_string(ENGINE)
+        .unwrap()
+        .replace("mouse: left", "mouse: unknown")
+        .replace("key: E", "key: Nonexistent");
+    let e = padmap_core::parse(&text).unwrap_err();
+    assert!(e.iter().any(|e| e.path == "layers.base.pad.b.mouse"));
+    assert!(e.iter().any(|e| e.path == "layers.other.pad.a.key"));
+}
+#[test]
+fn replace_config_releases_and_counts() {
+    let mut c = padmap_core::parse(&std::fs::read_to_string(ENGINE).unwrap()).unwrap();
+    c.0["layers"]["base"]["pad"]["b"] = json!({"key":"Ctrl+E"});
+    let mut engine = padmap_core::Engine::new(c.clone());
+    let a = engine.input("pad", padmap_core::Input::button("a", 1.0), 0.0);
+    assert_eq!(a.len(), 2);
+    let b = engine.input("pad", padmap_core::Input::button("b", 1.0), 1.0);
+    assert_eq!(b.len(), 1);
+    let releases = engine.replace_config(c, 2.0);
+    assert_eq!(releases.len(), 3);
+    assert!(releases.iter().all(|e| e.event["value"] == 0));
+    assert!(engine.release_all(3.0).is_empty());
+}
+#[test]
+fn c1_complex_key_regression() {
+    let text = "version: 1\ndevices: {pad: {kind: gamepad, match: {name: x}}}\nlayers: {base: {}}\n? [a, b]\n: value\n";
+    assert!(
+        std::panic::catch_unwind(|| padmap_core::parse(text))
+            .unwrap()
+            .is_err()
+    );
+}
+#[test]
+fn c1_evdev_extended_names_regression() {
+    let text = std::fs::read_to_string(ENGINE)
+        .unwrap()
+        .replace("key: E", "key: Assistant");
+    assert!(padmap_core::parse(&text).is_ok());
 }

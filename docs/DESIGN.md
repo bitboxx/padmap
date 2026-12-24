@@ -175,19 +175,19 @@ test and when.
 
 | Row | Sentence | Test | Status |
 |---|---|---|---|
-| C1 | `check` exits 0 on `examples/gpd-win-mini.yaml` and exits 2 on each broken variant, with the YAML path, line and column of every error | unit + CLI | open |
-| C2 | `schema` output validates the example, and rejects each broken variant of C1 | CLI | open |
-| C3 | `resolve` returns the merged layer by `extends`, the first matching app rule wins, no match gives `default_layer`, `passthrough` gives `{"passthrough": true}` | CLI | open |
-| C4 | `curve` returns the same values the engine uses; points are monotone cubic, never overshoot; expo and power match their formulas | unit + CLI | open |
-| C5 | On the example config, `curve` for `base.pad.right_stick` equals the 22 Dec 2026 table within 1% at every listed tilt | golden | open |
-| E1 | A `key` chord presses in order and releases in reverse; `mouse` mirrors the input; `kwin` emits once on press | simulate | open |
-| E2 | A held `layer` action applies its layer while held; every output held when a layer or app changes is released first | simulate | open |
-| E3 | Trigger scroll over 1 s at a fixed value emits curve × 120 hi-res units ±1, at `tick_hz`, with REL_WHEEL steps at every 120 | simulate | open |
-| E4 | Stick pointer speed over 1 s equals the curve at the radial magnitude ±1%, and a diagonal equals a straight push of the same magnitude | simulate | open |
-| E5 | Stick scroll uses per-axis dead zones and `invert` | simulate | open |
-| E6 | Thresholds press at the threshold and release 0.02 below it; `directions` maps a stick to four actions | simulate | open |
-| E7 | `glide_ms`, `smoothing_ms` and `edge` behave as defined, and are off by default | simulate | open |
-| E8 | An app event that maps to `passthrough` releases outputs, then emits `grab false`; leaving it emits `grab true` | simulate | open |
+| C1 | `check` exits 0 on `examples/gpd-win-mini.yaml` and exits 2 on each broken variant, with the YAML path, line and column of every error | unit + CLI | `c1_check` passed 2026-12-24 |
+| C2 | `schema` output validates the example, and rejects each broken variant of C1 | CLI | `c2_schema` passed 2026-12-24 |
+| C3 | `resolve` returns the merged layer by `extends`, the first matching app rule wins, no match gives `default_layer`, `passthrough` gives `{"passthrough": true}` | CLI | `c3_resolve` passed 2026-12-24 |
+| C4 | `curve` returns the same values the engine uses; points are monotone cubic, never overshoot; expo and power match their formulas | unit + CLI | `c4_curve + config::tests::c4_curves` passed 2026-12-24 |
+| C5 | On the example config, `curve` for `base.pad.right_stick` equals the 22 Dec 2026 table within 1% at every listed tilt | golden | `c5_measured` passed 2026-12-24 |
+| E1 | A `key` chord presses in order and releases in reverse; `mouse` mirrors the input; `kwin` emits once on press | simulate | `e1_buttons` passed 2026-12-24 |
+| E2 | A held `layer` action applies its layer while held; every output held when a layer or app changes is released first | simulate | `e2_layers` passed 2026-12-24 |
+| E3 | Trigger scroll over 1 s at a fixed value emits curve × 120 hi-res units ±1, at `tick_hz`, with REL_WHEEL steps at every 120 | simulate | `e3_trigger_second` passed 2026-12-24 |
+| E4 | Stick pointer speed over 1 s equals the curve at the radial magnitude ±1%, and a diagonal equals a straight push of the same magnitude | simulate | `e4_radial_second` passed 2026-12-24 |
+| E5 | Stick scroll uses per-axis dead zones and `invert` | simulate | `e5_axis_scroll` passed 2026-12-24 |
+| E6 | Thresholds press at the threshold and release 0.02 below it; `directions` maps a stick to four actions | simulate | `e6_thresholds` passed 2026-12-24 |
+| E7 | `glide_ms`, `smoothing_ms` and `edge` behave as defined, and are off by default | simulate | `e7_effects` passed 2026-12-24 |
+| E8 | An app event that maps to `passthrough` releases outputs, then emits `grab false`; leaving it emits `grab true` | simulate | `e8_passthrough` passed 2026-12-24 |
 | W1 | On the GPD, a minimal client bound to `org_kde_plasma_window_management` with the `.desktop` file prints the active app id on every focus change | probe | open |
 | D1 | `padmap` returns within 2 s with the daemon running; a second call prints status and starts no second daemon | GPD | open |
 | D2 | `stop`, `disable`, `enable`, `reload` and `status` behave as in the command table, `reload` of a broken file keeps the old config | GPD | open |

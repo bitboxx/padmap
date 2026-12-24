@@ -67,7 +67,7 @@ pub struct Engine {
     mapping: Value,
     held: BTreeMap<String, Held>,
     counts: BTreeMap<(String, String), usize>,
-    switches: Vec<(String, String)>,
+    switches: Vec<(String, String, f64)>,
     motion: BTreeMap<String, Motion>,
     fractions: BTreeMap<String, f64>,
     wheel: BTreeMap<String, i64>,
@@ -208,20 +208,43 @@ impl Engine {
         } else {
             value >= threshold
         };
-        self.button(id, a, on, t, out);
+        if let Some(layer) = a["layer"].as_str() {
+            if on && !self.switches.iter().any(|(key, _, _)| key == &id) {
+                self.switches.push((id, layer.into(), threshold));
+                out.extend(self.change(layer.into(), t));
+            }
+        } else {
+            self.button(id, a, on, t, out);
+        }
     }
     pub fn input(&mut self, device: &str, input: Input, t: f64) -> Vec<Output> {
         let mut out = vec![];
         let id = format!("{device}.{}", input.input);
         // Layer-switch releases must be recognized in the new layer, even if unmapped there.
-        if input.value == 0.0
-            && let Some(i) = self.switches.iter().position(|(key, _)| key == &id)
-        {
-            self.switches.remove(i);
+        let mut removed = false;
+        self.switches.retain(|(key, _, threshold)| {
+            let value = if key == &id {
+                Some(input.value)
+            } else if let Some(direction) = key.strip_prefix(&format!("{id}.")) {
+                match direction {
+                    "up" => Some(-input.y),
+                    "down" => Some(input.y),
+                    "left" => Some(-input.x),
+                    "right" => Some(input.x),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let keep = value.is_none_or(|value| value >= threshold - 0.02);
+            removed |= !keep;
+            keep
+        });
+        if removed {
             let layer = self
                 .switches
                 .last()
-                .map(|(_, l)| l.clone())
+                .map(|(_, l, _)| l.clone())
                 .unwrap_or_else(|| self.config.layer_for_app(self.app.as_deref()));
             return self.change(layer, t);
         }
@@ -254,9 +277,9 @@ impl Engine {
         };
         if a.get("layer").is_some() {
             let threshold = number(&a, "threshold", 0.5);
-            if input.value >= threshold && !self.switches.iter().any(|(key, _)| key == &id) {
+            if input.value >= threshold && !self.switches.iter().any(|(key, _, _)| key == &id) {
                 let layer = a["layer"].as_str().unwrap().to_string();
-                self.switches.push((id, layer.clone()));
+                self.switches.push((id, layer.clone(), threshold));
                 return self.change(layer, t);
             }
             return out;

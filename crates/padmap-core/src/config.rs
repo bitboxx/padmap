@@ -284,6 +284,7 @@ pub fn key_code(s: &str) -> Option<String> {
     };
     let known = "ESC 1 2 3 4 5 6 7 8 9 0 MINUS EQUAL BACKSPACE TAB Q W E R T Y U I O P LEFTBRACE RIGHTBRACE ENTER LEFTCTRL A S D F G H J K L SEMICOLON APOSTROPHE GRAVE LEFTSHIFT BACKSLASH Z X C V B N M COMMA DOT SLASH RIGHTSHIFT KPASTERISK LEFTALT SPACE CAPSLOCK NUMLOCK SCROLLLOCK KP7 KP8 KP9 KPMINUS KP4 KP5 KP6 KPPLUS KP1 KP2 KP3 KP0 KPDOT ZENKAKUHANKAKU 102ND RO KATAKANA HIRAGANA HENKAN KATAKANAHIRAGANA MUHENKAN KPJPCOMMA KPENTER RIGHTCTRL KPSLASH SYSRQ RIGHTALT LINEFEED HOME UP PAGEUP LEFT RIGHT END DOWN PAGEDOWN INSERT DELETE MACRO MUTE VOLUMEDOWN VOLUMEUP POWER KPEQUAL KPPLUSMINUS PAUSE SCALE KPCOMMA HANGEUL HANJA YEN LEFTMETA RIGHTMETA COMPOSE STOP AGAIN PROPS UNDO FRONT COPY OPEN PASTE FIND CUT HELP MENU CALC SLEEP WAKEUP FILE SENDFILE DELETEFILE XFER PROG1 PROG2 WWW MSDOS COFFEE ROTATE_DISPLAY CYCLEWINDOWS MAIL BOOKMARKS COMPUTER BACK FORWARD CLOSECD EJECTCD EJECTCLOSECD NEXTSONG PLAYPAUSE PREVIOUSSONG STOPCD RECORD REWIND PHONE CONFIG HOMEPAGE REFRESH EXIT MOVE EDIT SCROLLUP SCROLLDOWN NEW REDO PLAYCD PAUSECD ALL_APPLICATIONS SUSPEND CLOSE PLAY FASTFORWARD BASSBOOST PRINT HP CAMERA SOUND QUESTION EMAIL CHAT SEARCH CONNECT FINANCE SPORT SHOP ALTERASE CANCEL BRIGHTNESSDOWN BRIGHTNESSUP MEDIA SWITCHVIDEOMODE KBDILLUMTOGGLE KBDILLUMDOWN KBDILLUMUP SEND REPLY FORWARDMAIL SAVE DOCUMENTS BATTERY BLUETOOTH WLAN UWB UNKNOWN VIDEO_NEXT VIDEO_PREV BRIGHTNESS_CYCLE BRIGHTNESS_AUTO DISPLAY_OFF WWAN RFKILL MICMUTE";
     if known.split_whitespace().any(|k| k == s)
+        || crate::key_names::KEY_NAMES.contains(&s)
         || s.strip_prefix('F')
             .and_then(|n| n.parse::<u8>().ok())
             .is_some_and(|n| (1..=24).contains(&n))
@@ -516,7 +517,26 @@ pub fn schema() -> Value {
         obj(json!({"direction":{"enum":["up","down","left","right"]},"dead_zone":unit,"outer_dead_zone":unit,"curve_notches_per_s":{"$ref":"#/$defs/curve"},"glide_ms":nonnegative}), &["direction","curve_notches_per_s"]),
         {"type":"object","properties":{"vertical":{"$ref":"#/$defs/axis"},"horizontal":{"$ref":"#/$defs/axis"},"glide_ms":nonnegative},"additionalProperties":false,"anyOf":[{"required":["vertical"]},{"required":["horizontal"]}]}
     ]});
-    let button_props = json!({"key":string,"mouse":{"enum":["left","right","middle","side","extra"]},"kwin":string,"layer":string,"threshold":unit});
+    let names = crate::key_names::KEY_NAMES
+        .iter()
+        .copied()
+        .chain(["CTRL", "SHIFT", "ALT", "META"]);
+    let alternatives: Vec<String> = names
+        .map(|name| {
+            name.chars()
+                .map(|c| {
+                    if c.is_ascii_alphabetic() {
+                        format!("[{}{}]", c.to_ascii_lowercase(), c)
+                    } else {
+                        c.to_string()
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    let key =
+        json!({"type":"string","pattern":format!("^({0})(\\+({0}))*$",alternatives.join("|"))});
+    let button_props = json!({"key":key,"mouse":{"enum":["left","right","middle","side","extra"]},"kwin":string,"layer":string,"threshold":unit});
     let mut button = obj(button_props.clone(), &[]);
     button["oneOf"] = json!([{"required":["key"]},{"required":["mouse"]},{"required":["kwin"]},{"required":["layer"]}]);
     let button = json!({"oneOf":[{"const":"none"},button]});

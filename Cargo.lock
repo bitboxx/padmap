@@ -653,6 +653,7 @@ dependencies = [
  "jsonschema",
  "padmap-core",
  "serde_json",
+ "yaml-rust2",
 ]
 
 [[package]]
