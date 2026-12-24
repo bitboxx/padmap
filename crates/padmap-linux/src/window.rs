@@ -133,6 +133,30 @@ impl Dispatch<win::OrgKdePlasmaWindow, String> for State {
         s.changed(id);
     }
 }
+/// Active-app stream owned by a dedicated Wayland thread.
+pub struct WindowClient {
+    pub changes: std::sync::mpsc::Receiver<Option<String>>,
+}
+impl WindowClient {
+    pub fn spawn() -> std::io::Result<Self> {
+        let (tx, changes) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("padmap-window".into())
+            .spawn(move || {
+                let end = tx.clone();
+                let _ = run(move |update| {
+                    if let Update::Active(app) = update {
+                        let _ = tx.send(app);
+                    }
+                });
+                let _ = end.send(None);
+            })?;
+        Ok(Self { changes })
+    }
+    pub fn source(&self) -> &'static str {
+        "kwin-wayland"
+    }
+}
 /// Runs until the compositor disconnects. The callback never receives titles.
 pub fn run(emit: impl FnMut(Update) + Send + 'static) -> Result<(), Box<dyn std::error::Error>> {
     let conn = Connection::connect_to_env()?;
