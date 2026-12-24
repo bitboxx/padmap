@@ -82,6 +82,7 @@ impl Test {
             .args(args)
             .env("PADMAP_SOCKET", &self.socket)
             .env("PADMAP_OUTPUT_PREFIX", &self.prefix)
+            .env("PADMAP_KWIN_DRY_RUN", self.dir.join("kwin-calls.jsonl"))
             .env("XDG_CONFIG_HOME", &self.dir)
             .env("XDG_STATE_HOME", &self.dir)
             .output()
@@ -188,6 +189,7 @@ layers:
     pad:
       a: {{key: W}}
       x: {{mouse: left}}
+      guide: {{kwin: Window Close}}
       right_stick:
         pointer:
           dead_zone: 0.002
@@ -246,8 +248,8 @@ fn d1_to_d8_daemon_virtual() {
     let excluded_node = node(&mut excluded);
     let kwin = KWin::connect().unwrap();
     // Raw virtual keyboard/pad nodes must also be disabled before ungrabbing or emitting.
-    for name in ["padmap-test keys"] {
-        let p = wait(|| kwin.device(name).ok());
+    {
+        let p = wait(|| kwin.device("padmap-test keys").ok());
         kwin.set_enabled(&p, false).unwrap();
         assert!(!kwin.enabled(&p).unwrap());
     }
@@ -299,6 +301,20 @@ fn d1_to_d8_daemon_virtual() {
     received(&mut mouse, 272, 1);
     emit(&mut pad, 1, 307, 0);
     received(&mut mouse, 272, 0);
+    // KWin dispatch is dry-run only: assert the call without invoking a shortcut.
+    emit(&mut pad, 1, 316, 1);
+    let call = wait(|| {
+        fs::read_to_string(test.dir.join("kwin-calls.jsonl"))
+            .ok()
+            .filter(|s| !s.is_empty())
+    });
+    let call: Value = serde_json::from_str(call.trim()).unwrap();
+    assert_eq!(call["destination"], "org.kde.kglobalaccel");
+    assert_eq!(call["path"], "/component/kwin");
+    assert_eq!(call["interface"], "org.kde.kglobalaccel.Component");
+    assert_eq!(call["method"], "invokeShortcut");
+    assert_eq!(call["args"][0], "Window Close");
+    emit(&mut pad, 1, 316, 0);
     // D2: every control and invalid reload retain the loaded configuration.
     emit(&mut pad, 1, 304, 1);
     received(&mut keyboard, 17, 1);
@@ -400,6 +416,32 @@ fn d1_to_d8_daemon_virtual() {
     received(&mut keyboard, 18, 1);
     emit(&mut pad, 1, 304, 0);
     received(&mut keyboard, 18, 0);
+    // Select passthrough for the existing app without changing desktop focus.
+    fs::write(
+        &path,
+        config(&app).replace("layer: active}", "layer: passthrough}"),
+    )
+    .unwrap();
+    test.ok(&["reload"]);
+    wait(|| {
+        (test.status()["passthrough"] == true
+            && test.status()["devices"].as_array().unwrap().len() == 2)
+            .then_some(())
+    });
+    assert!(
+        test.status()["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|d| d["grabbed"] == false)
+    );
+    fs::write(&path, config(&app)).unwrap();
+    test.ok(&["reload"]);
+    wait(|| {
+        (test.status()["active_layer"] == "active"
+            && test.status()["devices"].as_array().unwrap().len() == 2)
+            .then_some(())
+    });
     // D6: kernel destroys outputs and releases grabs after SIGKILL of the exact test PID.
     emit(&mut pad, 1, 304, 1);
     received(&mut keyboard, 18, 1);

@@ -201,7 +201,7 @@ test and when.
 | D6 | `kill -9` of the daemon leaves no pressed key and no grab | GPD | `d1_to_d8_daemon_virtual` passed 2026-12-24 |
 | D7 | "padmap mouse" is on KWin's flat profile after start, and virtual right-stick holds at 0.5, 0.86 and 1.0 produce one-second REL_X totals within 3% of `curve`, with test outputs disabled in KWin | GPD | `d1_to_d8_daemon_virtual` passed 2026-12-24 |
 | D8 | The active app from KWin selects the layer; a `steam_app_*` window gives the raw pad to the game | GPD | `d1_to_d8_daemon_virtual` passed 2026-12-24 |
-| D9 | The systemd user unit starts padmap at login and restarts it on failure; the udev rules give the user access to the configured devices and `/dev/uinput` | GPD | open |
+| D9 | The systemd user unit starts padmap at login and restarts it on failure; the udev rules give the user access to the configured devices and `/dev/uinput` | GPD | `packaging/check.py` + `systemd-analyze --user verify` passed 2026-12-24 (verification only; not installed) |
 
 ## Measured reference, 22 Dec 2026
 

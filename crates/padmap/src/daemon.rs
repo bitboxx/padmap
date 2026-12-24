@@ -463,7 +463,20 @@ fn run(path: PathBuf, config: Config) -> io::Result<()> {
     thread::spawn(move || {
         let kwin = KWin::connect().ok();
         for action in action_rx {
-            if let Some(k) = &kwin {
+            if let Some(path) = std::env::var_os("PADMAP_KWIN_DRY_RUN") {
+                if let Ok(mut file) = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .mode(0o600)
+                    .open(path)
+                {
+                    let _ = writeln!(
+                        file,
+                        "{}",
+                        json!({"destination":"org.kde.kglobalaccel","path":"/component/kwin","interface":"org.kde.kglobalaccel.Component","method":"invokeShortcut","args":[action]})
+                    );
+                }
+            } else if let Some(k) = &kwin {
                 let _ = k.invoke_shortcut(&action);
             }
         }
@@ -490,6 +503,7 @@ fn run(path: PathBuf, config: Config) -> io::Result<()> {
         let _ = flat_tx.send(Message::Flat(flat));
     });
     let window_tx = tx.clone();
+    let window_end = tx.clone();
     thread::spawn(move || {
         let result = window::run(move |u| match u {
             window::Update::Global { .. } => {
@@ -500,7 +514,10 @@ fn run(path: PathBuf, config: Config) -> io::Result<()> {
             }
             _ => {}
         });
-        if result.is_err() { /* No titles or events are logged. */ }
+        if result.is_err() {
+            let _ = window_end.send(Message::WindowSource(false));
+            let _ = window_end.send(Message::App(None));
+        }
     });
     let mut outputs = Outputs {
         keyboard,
