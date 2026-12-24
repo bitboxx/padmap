@@ -156,21 +156,37 @@ fn c4_curve() {
 }
 #[test]
 fn c5_measured() {
+    // The 24 Dec 2026 curve, 6x + 115x^3 + 329x^9 px/s, sampled every 5%.
     let expected = [
-        0.0, 0.3, 0.7, 2.3, 5.0, 10.0, 18.0, 28.0, 44.0, 64.0, 72.0, 196.0, 352.0, 608.0, 962.0,
-        1418.0, 2026.0, 2932.0, 2938.0,
+        0.3, 0.7, 1.3, 2.1, 3.3, 4.9, 7.1, 9.8, 13.4, 18.0, 23.9, 31.7, 42.3, 56.9, 77.7, 108.0,
+        152.0, 217.0, 312.0, 450.0,
     ];
+    let at: Vec<String> = (1..=20)
+        .map(|i| format!("{:.2}", i as f64 * 0.05))
+        .collect();
     let v = cli(&[
         "curve",
         "--input",
         "base.pad.right_stick",
         "--at",
-        "0.01,0.05,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.84,0.86,0.88,0.9,0.92,0.94,0.96,0.98,1",
+        &at.join(","),
         "--config",
         EXAMPLE,
     ]);
-    for (p, e) in v["values"].as_array().unwrap().iter().zip(expected) {
-        assert!((p["rate"].as_f64().unwrap() - e).abs() <= e * 0.01 + 1e-10);
+    let rates: Vec<f64> = v["values"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["rate"].as_f64().unwrap())
+        .collect();
+    assert_eq!(rates.len(), expected.len());
+    for (r, e) in rates.iter().zip(expected) {
+        assert!((r - e).abs() <= e * 0.01 + 1e-10, "{r} against {e}");
+    }
+    // No knee: each 5% step is at most 1.6 times steeper than the step before it.
+    for w in rates.windows(3) {
+        let (before, after) = (w[1] - w[0], w[2] - w[1]);
+        assert!(after <= before * 1.6, "knee: step {before} then {after}");
     }
 }
 #[test]
