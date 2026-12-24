@@ -179,6 +179,29 @@ enum Message {
     WindowSource(bool),
     Flat(bool),
 }
+#[derive(Default)]
+struct AppDelay {
+    deadline: Option<Instant>,
+}
+impl AppDelay {
+    fn update(&mut self, app: Option<String>, now: Instant) -> Option<Option<String>> {
+        if app.is_some() {
+            self.deadline = None;
+            Some(app)
+        } else {
+            self.deadline.get_or_insert(now + Duration::from_millis(50));
+            None
+        }
+    }
+    fn due(&mut self, now: Instant) -> bool {
+        if self.deadline.is_some_and(|deadline| now >= deadline) {
+            self.deadline = None;
+            true
+        } else {
+            false
+        }
+    }
+}
 enum ReaderControl {
     Grab(bool, u64, Sender<io::Result<()>>),
     Stop,
@@ -643,6 +666,7 @@ fn run(path: PathBuf, config: Config) -> io::Result<()> {
     let mut enabled = true;
     let mut mouse_flat = false;
     let mut active_app = None;
+    let mut app_delay = AppDelay::default();
     let mut window_source = "none";
     let mut config_hash = hash(engine.config());
     let mut loaded_at = now();
@@ -652,6 +676,10 @@ fn run(path: PathBuf, config: Config) -> io::Result<()> {
     let mut next_scan = Instant::now();
     loop {
         let t = start.elapsed().as_secs_f64() * 1000.0;
+        if app_delay.due(Instant::now()) {
+            active_app = None;
+            outputs.emit(engine.set_app(None, t), &mut devices, enabled)?;
+        }
         if Instant::now() >= next_scan {
             let _ = watcher.poll()?;
             let present = devices::list()?;
@@ -704,6 +732,7 @@ fn run(path: PathBuf, config: Config) -> io::Result<()> {
         } else {
             next_scan
         };
+        let deadline = app_delay.deadline.map_or(deadline, |d| d.min(deadline));
         let message = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(m) => m,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -712,14 +741,23 @@ fn run(path: PathBuf, config: Config) -> io::Result<()> {
         let t = start.elapsed().as_secs_f64() * 1000.0;
         match message {
             Message::Flat(v) => mouse_flat = v,
-            Message::WindowSource(v) => window_source = if v { "kwin-wayland" } else { "none" },
+            Message::WindowSource(v) => {
+                window_source = if v { "kwin-wayland" } else { "none" };
+                if !v {
+                    app_delay.deadline = None;
+                    active_app = None;
+                    outputs.emit(engine.set_app(None, t), &mut devices, enabled)?;
+                }
+            }
             Message::App(app) => {
-                active_app = app;
-                outputs.emit(
-                    engine.set_app(active_app.as_deref(), t),
-                    &mut devices,
-                    enabled,
-                )?;
+                if let Some(app) = app_delay.update(app, Instant::now()) {
+                    active_app = app;
+                    outputs.emit(
+                        engine.set_app(active_app.as_deref(), t),
+                        &mut devices,
+                        enabled,
+                    )?;
+                }
             }
             Message::Lost(node, epoch) => {
                 if devices
@@ -960,5 +998,46 @@ mod output_order_tests {
                 ]
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod app_delay_tests {
+    use super::*;
+    #[test]
+    fn absent_app_waits_50ms_and_replacement_is_immediate() {
+        let mut delay = AppDelay::default();
+        let now = Instant::now();
+        let mut engine =
+            Engine::new(padmap_core::parse(include_str!("../tests/fixtures/engine.yaml")).unwrap());
+        assert_eq!(
+            delay.update(Some("game".into()), now),
+            Some(Some("game".into()))
+        );
+        engine.set_app(Some("game"), 0.0);
+        assert!(engine.is_passthrough());
+        assert_eq!(
+            delay.update(None, now),
+            None,
+            "transient None must not reach engine"
+        );
+        assert!(!delay.due(now + Duration::from_millis(49)));
+        let app = delay
+            .update(Some("game".into()), now + Duration::from_millis(49))
+            .unwrap();
+        assert!(engine.set_app(app.as_deref(), 49.0).is_empty());
+        assert!(!delay.due(now + Duration::from_millis(50)));
+        assert!(engine.is_passthrough());
+        assert_eq!(delay.update(None, now + Duration::from_millis(100)), None);
+        assert!(!delay.due(now + Duration::from_millis(149)));
+        assert!(delay.due(now + Duration::from_millis(150)));
+        let events = engine.set_app(None, 150.0);
+        assert!(
+            events
+                .iter()
+                .any(|e| e.event == json!({"type":"grab", "value":true}))
+        );
+        assert_eq!(engine.active_layer(), "base");
+        assert!(!delay.due(now + Duration::from_secs(1)));
     }
 }

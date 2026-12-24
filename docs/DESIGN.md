@@ -217,6 +217,7 @@ test and when.
 | R3 | Window session loss clears the source and app and retries with a one-second backoff | fake session supervisor + GPD snapshot | fake supervisor passed; no real compositor restart |
 | R4 | Socket creation is owner-only at bind, live listeners are never treated as stale, and start ownership is serialized | Linux socket regression + virtual daemon | socket regression and concurrent-start virtual test passed |
 | R5 | Reader messages carry a grab/open epoch so queued input or loss from a retired reader cannot affect a new session | epoch regression + virtual daemon | passed; guard-only race test |
+| R6 | KWin Active(None) is applied only after 50 ms without a replacement app id; app ids apply immediately and source loss clears immediately | controllable-clock daemon/engine regression | `absent_app_waits_50ms_and_replacement_is_immediate` passed after runtime failure |
 
 ### Open review findings
 
