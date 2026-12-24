@@ -8,6 +8,7 @@ fn main() {
                 serde_json::json!({"window": id, "app_id": app_id, "active": active})
             }
             Update::Active(app_id) => serde_json::json!({"active_app": app_id}),
+            Update::Unavailable => serde_json::json!({"window_source": "none"}),
         };
         println!("{value}");
     }) {

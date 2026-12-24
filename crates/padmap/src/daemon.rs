@@ -529,21 +529,19 @@ fn run(path: PathBuf, config: Config) -> io::Result<()> {
         let _ = flat_tx.send(Message::Flat(flat));
     });
     let window_tx = tx.clone();
-    let window_end = tx.clone();
     thread::spawn(move || {
-        let result = window::run(move |u| match u {
+        window::run_reconnecting(move |u| match u {
             window::Update::Global { .. } => {
                 let _ = window_tx.send(Message::WindowSource(true));
             }
             window::Update::Active(app) => {
                 let _ = window_tx.send(Message::App(app));
             }
+            window::Update::Unavailable => {
+                let _ = window_tx.send(Message::WindowSource(false));
+            }
             _ => {}
         });
-        if result.is_err() {
-            let _ = window_end.send(Message::WindowSource(false));
-            let _ = window_end.send(Message::App(None));
-        }
     });
     let mut outputs = Outputs {
         keyboard,

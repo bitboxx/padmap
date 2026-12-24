@@ -215,6 +215,8 @@ test and when.
 | R1 | Release-all cancels held layers when disable or loss prevents their physical release | public engine `release_all_cancels_held_layer` | passed after reproduced failure |
 | R2 | Idle readers block in poll and engine ticks run only for motion, smoothing or glide; hotplug reconciliation is at most once per second | public engine and 30 s virtual GPD measurement | passed: 30 s idle reduced from 331 CPU ticks / 55354 switches to 14 / 153 |
 
+| R3 | Window session loss clears the source and app and retries with a one-second backoff | fake session supervisor + GPD snapshot | fake supervisor passed; no real compositor restart |
+
 ## Measured reference, 22 Dec 2026
 
 Right stick on Input Remapper 2.2.1 with the presets this config ports, on-screen px/s with the flat

@@ -16,6 +16,7 @@ pub enum Update {
         active: bool,
     },
     Active(Option<String>),
+    Unavailable,
 }
 #[derive(Default)]
 struct Window {
@@ -143,19 +144,43 @@ impl WindowClient {
         std::thread::Builder::new()
             .name("padmap-window".into())
             .spawn(move || {
-                let end = tx.clone();
-                let _ = run(move |update| {
+                run_reconnecting(move |update| {
                     if let Update::Active(app) = update {
                         let _ = tx.send(app);
                     }
                 });
-                let _ = end.send(None);
             })?;
         Ok(Self { changes })
     }
     pub fn source(&self) -> &'static str {
         "kwin-wayland"
     }
+}
+fn supervise(
+    mut session: impl FnMut() -> bool,
+    mut wait: impl FnMut(),
+    mut emit: impl FnMut(Update),
+) {
+    while session() {
+        emit(Update::Unavailable);
+        emit(Update::Active(None));
+        wait();
+    }
+}
+/// Retry disconnected sessions without busy-looping or retaining stale application state.
+pub fn run_reconnecting(emit: impl FnMut(Update) + Send + 'static) {
+    use std::sync::{Arc, Mutex};
+    let emit = Arc::new(Mutex::new(emit));
+    let session_emit = emit.clone();
+    supervise(
+        move || {
+            let callback = session_emit.clone();
+            let _ = run(move |u| (callback.lock().unwrap())(u));
+            true
+        },
+        || std::thread::sleep(std::time::Duration::from_secs(1)),
+        move |u| (emit.lock().unwrap())(u),
+    );
 }
 /// Runs until the compositor disconnects. The callback never receives titles.
 pub fn run(emit: impl FnMut(Update) + Send + 'static) -> Result<(), Box<dyn std::error::Error>> {
@@ -192,5 +217,29 @@ pub fn run(emit: impl FnMut(Update) + Send + 'static) -> Result<(), Box<dyn std:
     }
     loop {
         queue.blocking_dispatch(&mut state)?;
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    #[test]
+    fn lost_session_clears_source_and_retries_with_backoff() {
+        let mut attempts = 0;
+        let mut waits = 0;
+        let mut updates = Vec::new();
+        supervise(
+            || {
+                attempts += 1;
+                attempts < 3
+            },
+            || waits += 1,
+            |u| updates.push(u),
+        );
+        assert_eq!(attempts, 3);
+        assert_eq!(waits, 2);
+        assert_eq!(updates.len(), 4);
+        assert!(matches!(updates[0], Update::Unavailable));
+        assert!(matches!(updates[1], Update::Active(None)));
     }
 }
