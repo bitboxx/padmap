@@ -188,7 +188,11 @@ test and when.
 | E6 | Thresholds press at the threshold and release 0.02 below it; `directions` maps a stick to four actions | simulate | open |
 | E7 | `glide_ms`, `smoothing_ms` and `edge` behave as defined, and are off by default | simulate | open |
 | E8 | An app event that maps to `passthrough` releases outputs, then emits `grab false`; leaving it emits `grab true` | simulate | open |
-| W1 | On the GPD, a minimal client bound to `org_kde_plasma_window_management` with the `.desktop` file prints the active app id on every focus change | probe | open |
+| W1 | On the GPD, a minimal client bound to `org_kde_plasma_window_management` with the `.desktop` file prints the active app id on every focus change | probe | initial snapshot verified on GPD: v18, four windows, one active; focus transition pending |
+| L1 | The Linux library lists devices from sysfs without opening inputs, matches explicit specs, grabs and reads only matched nodes, and reports hotplug within 2 s | public library GPD virtual-device test | open |
+| L2 | The Linux library creates keyboard/mouse outputs, writes synchronized batches, and controls flat/enabled properties and shortcuts through KWin D-Bus | public library GPD virtual-device test | open |
+| L3 | The window library delivers active-app changes on its own thread and exposes the source name | public library/probe GPD | open |
+| P1 | Packaging supplies a hidden Wayland-authorized desktop entry, restarting user unit and scoped uaccess rules | udevadm verify and template inspection | open |
 | D1 | `padmap` returns within 2 s with the daemon running; a second call prints status and starts no second daemon | GPD | open |
 | D2 | `stop`, `disable`, `enable`, `reload` and `status` behave as in the command table, `reload` of a broken file keeps the old config | GPD | open |
 | D3 | Only matching, non-virtual devices are opened; the built-in keyboard node is never opened; no key event is ever logged | GPD | open |
