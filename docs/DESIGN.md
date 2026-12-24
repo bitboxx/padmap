@@ -190,7 +190,7 @@ test and when.
 | C2 | `schema` output validates the example, and rejects each broken variant of C1 | CLI | `c2_schema` passed 2026-12-24 |
 | C3 | `resolve` returns the merged layer by `extends`, the first matching app rule wins, no match gives `default_layer`, `passthrough` gives `{"passthrough": true}` | CLI | `c3_resolve` passed 2026-12-24 |
 | C4 | `curve` returns the same values the engine uses; points are monotone cubic, never overshoot; expo and power match their formulas | unit + CLI | `c4_curve + config::tests::c4_curves` passed 2026-12-24 |
-| C5 | On the example config, `curve` for `base.pad.right_stick` equals the 24 Dec 2026 curve (6x + 115x³ + 329x⁹ px/s, sampled every 5%) within 1%, and no 5% step is more than 1.6 times steeper than the step before it | golden | `c5_measured` passed 2026-12-24 |
+| C5 | On the example config, `curve` for `base.pad.right_stick` equals the 24 Dec 2026 curve (6x + 115x³ + 329x⁹ + 250x¹⁰ px/s, sampled every 5%) within 1%, and no 5% step is more than 1.6 times steeper than the step before it | golden | `c5_measured` passed 2026-12-24 |
 | C6 | `check` reports each problem once with concise, actionable diagnostics and ranked choices, without changing validity or schema | CLI | `c6_errors` passed 2026-12-24 |
 | E1 | A `key` chord presses in order and releases in reverse; `mouse` mirrors the input; `kwin` emits once on press | simulate | `e1_buttons` passed 2026-12-24 |
 | E2 | A held `layer` action applies its layer while held; every output held when a layer or app changes is released first | simulate | `e2_layers` passed 2026-12-24 |
