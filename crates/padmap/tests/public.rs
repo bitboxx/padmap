@@ -129,6 +129,14 @@ fn c3_resolve() {
     let close = cli(&["resolve", "--app", "systemsettings", "--config", EXAMPLE]);
     assert_eq!(base["pad"]["a"], close["pad"]["a"]);
     assert_eq!(close["pad"]["x"], json!({"kwin":"Window Close"}));
+    // X closes the window through KWin in any app, and the tab in apps with tabs.
+    assert_eq!(base["pad"]["x"], json!({"kwin":"Window Close"}));
+    for app in ["chromium", "firefox", "vivaldi-stable", "org.kde.dolphin"] {
+        let tabs = cli(&["resolve", "--app", app, "--config", EXAMPLE]);
+        assert_eq!(tabs["pad"]["x"], json!({"key":"Ctrl+W"}), "{app}");
+    }
+    let konsole = cli(&["resolve", "--app", "org.kde.konsole", "--config", EXAMPLE]);
+    assert_eq!(konsole["pad"]["x"], json!({"key":"Ctrl+Shift+W"}));
     assert_eq!(
         cli(&["resolve", "--app", "steam_app_526870", "--config", EXAMPLE])["pad"]["a"],
         json!({"key":"E"})

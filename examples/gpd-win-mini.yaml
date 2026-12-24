@@ -20,7 +20,7 @@ layers:
     pad:
       a: {mouse: left}
       b: {mouse: right}
-      x: {key: Ctrl+W}                 # close the tab
+      x: {kwin: Window Close}          # close the window; apps with tabs close the tab (below)
       y: {mouse: side}                 # back
       rs: {mouse: middle}
       lb: {key: Meta+Left}             # Kiri: column left
@@ -58,10 +58,15 @@ layers:
       pause: {key: Meta+Equal}         # R4: Kiri column 10% wider
 
   # Apps that ignore Ctrl+W: X closes the window through KWin.
-  close_window:
+  close_tab:
     extends: base
     pad:
-      x: {kwin: Window Close}
+      x: {key: Ctrl+W}                 # the last tab closes the window
+
+  konsole:
+    extends: base
+    pad:
+      x: {key: Ctrl+Shift+W}           # Ctrl+W would delete a word in the shell
 
   satisfactory:
     pad:
@@ -92,6 +97,10 @@ layers:
       pause: {key: Meta+Equal}
 
 apps:
-  - {app: systemsettings, layer: close_window}
+  - {app: "chromium*", layer: close_tab}
+  - {app: "firefox*", layer: close_tab}
+  - {app: "vivaldi*", layer: close_tab}
+  - {app: org.kde.dolphin, layer: close_tab}
+  - {app: org.kde.konsole, layer: konsole}
   - {app: steam_app_526870, layer: satisfactory}
   - {app: "steam_app_*", layer: passthrough}
