@@ -1,0 +1,11 @@
+[package]
+name = "padmap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[dependencies]
+padmap-core = { path = "../padmap-core" }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+[dev-dependencies]
+jsonschema = { version = "0.46", default-features = false }
