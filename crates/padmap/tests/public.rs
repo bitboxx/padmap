@@ -589,3 +589,16 @@ fn idle_motion_does_not_need_ticks() {
     }
     assert!(!e.needs_tick());
 }
+
+#[test]
+fn workspace_members_inherit_metadata() {
+    for member in ["padmap", "padmap-core", "padmap-linux"] {
+        let manifest = std::fs::read_to_string(format!(
+            "{}/../{member}/Cargo.toml",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        assert!(manifest.contains("repository.workspace = true"));
+        assert!(manifest.contains("rust-version.workspace = true"));
+    }
+}

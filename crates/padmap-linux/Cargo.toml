@@ -3,6 +3,8 @@ name = "padmap-linux"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 evdev = "0.13"
