@@ -222,8 +222,8 @@ test and when.
 
 - Release-before-ungrab is repaired: both output batches, including SYN_REPORT, finish before
   the grab controller runs, even if ungrab fails (`passthrough_writes_releases_before_ungrab`).
-- A live Wayland registry `GlobalRemove` is ignored; disconnect retries do not cover this path
-  (`registry_removal_clears_window_source`, ignored).
+- Live removal of the bound window-management registry global clears windows, source and app;
+  reannouncement binds again (`registry_removal_clears_window_source`, fake registry regression).
 - C6 requires echoing invalid chord names, conflicting with a universal no-key-material-in-errors
   privacy interpretation (`diagnostics_do_not_echo_key_material`, ignored). Config/CLI unchanged.
 

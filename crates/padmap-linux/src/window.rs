@@ -29,6 +29,7 @@ struct State {
     active: Option<String>,
     emit: Box<dyn FnMut(Update) + Send>,
     found: bool,
+    global: Option<u32>,
 }
 impl State {
     fn changed(&mut self, id: &str) {
@@ -61,29 +62,53 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
+        s.registry_event(event, |name, version| {
+            registry.bind::<wm::OrgKdePlasmaWindowManagement, _, _>(name, version, qh, name);
+        });
+    }
+}
+impl State {
+    fn registry_event(&mut self, event: wl_registry::Event, mut bind: impl FnMut(u32, u32)) {
+        if let wl_registry::Event::GlobalRemove { name } = event {
+            if self.global == Some(name) {
+                self.global = None;
+                self.found = false;
+                self.windows.clear();
+                self.active = None;
+                (self.emit)(Update::Unavailable);
+                (self.emit)(Update::Active(None));
+            }
+            return;
+        }
         if let wl_registry::Event::Global {
             name,
             interface,
             version,
         } = event
             && interface == "org_kde_plasma_window_management"
+            && self.global.is_none()
         {
             let version = version.min(18);
-            registry.bind::<wm::OrgKdePlasmaWindowManagement, _, _>(name, version, qh, ());
-            s.found = true;
-            (s.emit)(Update::Global { version });
+            bind(name, version);
+            self.global = Some(name);
+            self.found = true;
+            (self.emit)(Update::Global { version });
         }
     }
 }
-impl Dispatch<wm::OrgKdePlasmaWindowManagement, ()> for State {
+
+impl Dispatch<wm::OrgKdePlasmaWindowManagement, u32> for State {
     fn event(
         s: &mut Self,
         proxy: &wm::OrgKdePlasmaWindowManagement,
         event: wm::Event,
-        _: &(),
+        name: &u32,
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
+        if s.global != Some(*name) {
+            return;
+        }
         let id = match event {
             wm::Event::WindowWithUuid { uuid, .. } => {
                 proxy.get_window_by_uuid(uuid.clone(), qh, uuid.clone());
@@ -210,6 +235,7 @@ pub fn run(emit: impl FnMut(Update) + Send + 'static) -> Result<(), Box<dyn std:
         active: None,
         emit: Box::new(emit),
         found: false,
+        global: None,
     };
     queue.roundtrip(&mut state)?;
     if !state.found {
@@ -245,18 +271,57 @@ mod recovery_tests {
 }
 
 #[cfg(test)]
-mod open_findings {
+mod registry_tests {
+    use super::*;
     #[test]
-    #[ignore = "Open: registry GlobalRemove is ignored while Wayland connection remains alive"]
     fn registry_removal_clears_window_source() {
-        let source = include_str!("window.rs");
-        let dispatch = source
-            .split("impl Dispatch<wl_registry::WlRegistry, ()> for State")
-            .nth(1)
-            .unwrap()
-            .split("impl Dispatch<wm::")
-            .next()
-            .unwrap();
-        assert!(dispatch.contains("GlobalRemove"));
+        use std::sync::{Arc, Mutex};
+        let updates = Arc::new(Mutex::new(Vec::new()));
+        let sink = updates.clone();
+        let mut state = State {
+            windows: BTreeMap::new(),
+            active: None,
+            found: false,
+            global: None,
+            emit: Box::new(move |u| sink.lock().unwrap().push(u)),
+        };
+        let mut binds = Vec::new();
+        let global = |name| wl_registry::Event::Global {
+            name,
+            interface: "org_kde_plasma_window_management".into(),
+            version: 99,
+        };
+        state.registry_event(global(7), |n, v| binds.push((n, v)));
+        state.windows.insert(
+            "fake".into(),
+            Window {
+                app_id: "game".into(),
+                active: true,
+                ready: true,
+            },
+        );
+        state.changed("fake");
+        state.registry_event(wl_registry::Event::GlobalRemove { name: 8 }, |_, _| {
+            panic!("unexpected bind")
+        });
+        assert_eq!(state.active.as_deref(), Some("game"));
+        state.registry_event(wl_registry::Event::GlobalRemove { name: 7 }, |_, _| {
+            panic!("unexpected bind")
+        });
+        assert!(!state.found, "removed global must clear the source");
+        assert!(state.windows.is_empty());
+        assert!(state.active.is_none());
+        {
+            let updates = updates.lock().unwrap();
+            assert!(matches!(updates[updates.len() - 2], Update::Unavailable));
+            assert!(matches!(updates.last(), Some(Update::Active(None))));
+        }
+        state.registry_event(global(9), |n, v| binds.push((n, v)));
+        assert!(state.found);
+        assert_eq!(binds, [(7, 18), (9, 18)]);
+        assert!(matches!(
+            updates.lock().unwrap().last(),
+            Some(Update::Global { version: 18 })
+        ));
     }
 }
