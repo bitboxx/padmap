@@ -131,7 +131,14 @@ fn c3_resolve() {
     assert_eq!(close["pad"]["x"], json!({"kwin":"Window Close"}));
     // X closes the window through KWin in any app, and the tab in apps with tabs.
     assert_eq!(base["pad"]["x"], json!({"kwin":"Window Close"}));
-    for app in ["chromium", "firefox", "vivaldi-stable", "org.kde.dolphin"] {
+    for app in [
+        "chromium",
+        "firefox",
+        "vivaldi-stable",
+        "org.kde.dolphin",
+        "com.microsoft.VSCode",
+        "code",
+    ] {
         let tabs = cli(&["resolve", "--app", app, "--config", EXAMPLE]);
         assert_eq!(tabs["pad"]["x"], json!({"key":"Ctrl+W"}), "{app}");
     }

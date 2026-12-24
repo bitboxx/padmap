@@ -101,6 +101,9 @@ apps:
   - {app: "firefox*", layer: close_tab}
   - {app: "vivaldi*", layer: close_tab}
   - {app: org.kde.dolphin, layer: close_tab}
+  - {app: "com.microsoft.VSCode*", layer: close_tab}   # closes the editor; with none open, the window
+  - {app: code, layer: close_tab}
+  - {app: Code, layer: close_tab}
   - {app: org.kde.konsole, layer: konsole}
   - {app: steam_app_526870, layer: satisfactory}
   - {app: "steam_app_*", layer: passthrough}
