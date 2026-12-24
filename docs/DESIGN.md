@@ -220,8 +220,8 @@ test and when.
 
 ### Open review findings
 
-- Releases are buffered until after synchronous ungrab in `Outputs::emit`; the required
-  release-before-ungrab ordering is not met (`passthrough_writes_releases_before_ungrab`, ignored).
+- Release-before-ungrab is repaired: both output batches, including SYN_REPORT, finish before
+  the grab controller runs, even if ungrab fails (`passthrough_writes_releases_before_ungrab`).
 - A live Wayland registry `GlobalRemove` is ignored; disconnect retries do not cover this path
   (`registry_removal_clears_window_source`, ignored).
 - C6 requires echoing invalid chord names, conflicting with a universal no-key-material-in-errors

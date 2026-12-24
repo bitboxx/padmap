@@ -404,59 +404,95 @@ impl Outputs {
         devices: &mut BTreeMap<PathBuf, Device>,
         enabled: bool,
     ) -> io::Result<()> {
-        let (mut keys, mut mouse) = (vec![], vec![]);
-        for out in events {
-            let e = out.event;
-            let code = e["code"].as_str().unwrap_or("");
-            let value = e["value"].as_i64().unwrap_or(0) as i32;
-            match e["type"].as_str().unwrap_or("") {
-                "key" => {
-                    if let Ok(code) = code.parse::<evdev::KeyCode>() {
-                        keys.push(RawEvent {
-                            event_type: 1,
-                            code: code.0,
-                            value,
-                        });
-                    }
+        emit_events(
+            events,
+            enabled,
+            |mouse, events| {
+                if mouse {
+                    self.mouse.write(events)
+                } else {
+                    self.keyboard.write(events)
                 }
-                "button" => {
-                    if let Ok(code) = code.parse::<evdev::KeyCode>() {
-                        mouse.push(RawEvent {
-                            event_type: 1,
-                            code: code.0,
-                            value,
-                        });
-                    }
+            },
+            |on| {
+                for d in devices.values_mut() {
+                    d.grab(on)?;
                 }
-                "rel" => {
-                    if let Ok(code) = code.parse::<evdev::RelativeAxisCode>() {
-                        mouse.push(RawEvent {
-                            event_type: 2,
-                            code: code.0,
-                            value,
-                        });
-                    }
-                }
-                "kwin" => {
-                    let _ = self.actions.send(e["action"].as_str().unwrap_or("").into());
-                }
-                "grab" => {
-                    for d in devices.values_mut() {
-                        d.grab(enabled && e["value"] == true)?;
-                    }
-                }
-                _ => {}
-            }
-        }
-        if !keys.is_empty() {
-            self.keyboard.write(&keys)?;
-        }
-        if !mouse.is_empty() {
-            self.mouse.write(&mouse)?;
-        }
-        Ok(())
+                Ok(())
+            },
+            |name| {
+                let _ = self.actions.send(name.into());
+            },
+        )
     }
 }
+fn emit_events(
+    events: Vec<padmap_core::Output>,
+    enabled: bool,
+    mut write: impl FnMut(bool, &[RawEvent]) -> io::Result<()>,
+    mut grab: impl FnMut(bool) -> io::Result<()>,
+    mut action: impl FnMut(&str),
+) -> io::Result<()> {
+    let (mut keys, mut mouse) = (vec![], vec![]);
+    for out in events {
+        let e = out.event;
+        let code = e["code"].as_str().unwrap_or("");
+        let value = e["value"].as_i64().unwrap_or(0) as i32;
+        match e["type"].as_str().unwrap_or("") {
+            "key" => {
+                if let Ok(code) = code.parse::<evdev::KeyCode>() {
+                    keys.push(RawEvent {
+                        event_type: 1,
+                        code: code.0,
+                        value,
+                    });
+                }
+            }
+            "button" => {
+                if let Ok(code) = code.parse::<evdev::KeyCode>() {
+                    mouse.push(RawEvent {
+                        event_type: 1,
+                        code: code.0,
+                        value,
+                    });
+                }
+            }
+            "rel" => {
+                if let Ok(code) = code.parse::<evdev::RelativeAxisCode>() {
+                    mouse.push(RawEvent {
+                        event_type: 2,
+                        code: code.0,
+                        value,
+                    });
+                }
+            }
+            "kwin" => {
+                action(e["action"].as_str().unwrap_or(""));
+            }
+            "grab" => {
+                // Output::write completes its SYN_REPORT before returning.
+                if !keys.is_empty() {
+                    write(false, &keys)?;
+                    keys.clear();
+                }
+                if !mouse.is_empty() {
+                    write(true, &mouse)?;
+                    mouse.clear();
+                }
+                grab(enabled && e["value"] == true)?;
+            }
+            _ => {}
+        }
+    }
+    if !keys.is_empty() {
+        write(false, &keys)?;
+    }
+    if !mouse.is_empty() {
+        write(true, &mouse)?;
+    }
+    Ok(())
+}
+
 fn socket_is_stale(path: &std::path::Path) -> bool {
     UnixStream::connect(path).is_err_and(|e| e.kind() == io::ErrorKind::ConnectionRefused)
 }
@@ -868,19 +904,61 @@ mod scaling_tests {
 }
 
 #[cfg(test)]
-mod open_findings {
+mod output_order_tests {
+    use super::*;
     #[test]
-    #[ignore = "Open: Outputs::emit buffers releases until after synchronous grab changes"]
     fn passthrough_writes_releases_before_ungrab() {
-        // Current emit handles a grab event before flushing the preceding release batch.
-        let source = include_str!("daemon.rs");
-        let emit = source
-            .split("impl Outputs {")
-            .nth(1)
-            .unwrap()
-            .split("fn socket_is_stale")
-            .next()
-            .unwrap();
-        assert!(emit.find("self.keyboard.write").unwrap() < emit.find("d.grab").unwrap());
+        use std::{cell::RefCell, rc::Rc};
+        for fail_ungrab in [false, true] {
+            let calls = Rc::new(RefCell::new(Vec::new()));
+            let sink = calls.clone();
+            let controller = calls.clone();
+            let events = [
+                json!({"type":"key","code":"KEY_W","value":0}),
+                json!({"type":"button","code":"BTN_LEFT","value":0}),
+                json!({"type":"grab","value":false}),
+            ]
+            .into_iter()
+            .map(|event| padmap_core::Output { t_ms: 0.0, event })
+            .collect();
+            let result = emit_events(
+                events,
+                true,
+                move |mouse, batch| {
+                    assert_eq!(batch.len(), 1);
+                    assert_eq!(batch[0].value, 0);
+                    let mut calls = sink.borrow_mut();
+                    calls.push(if mouse {
+                        "mouse release"
+                    } else {
+                        "key release"
+                    });
+                    // Output::write emits SYN_REPORT before returning (covered by L2).
+                    calls.push("SYN_REPORT");
+                    Ok(())
+                },
+                move |on| {
+                    assert!(!on);
+                    controller.borrow_mut().push("ungrab");
+                    if fail_ungrab {
+                        Err(io::Error::other("fake ungrab failure"))
+                    } else {
+                        Ok(())
+                    }
+                },
+                |_| {},
+            );
+            assert_eq!(result.is_err(), fail_ungrab);
+            assert_eq!(
+                *calls.borrow(),
+                [
+                    "key release",
+                    "SYN_REPORT",
+                    "mouse release",
+                    "SYN_REPORT",
+                    "ungrab"
+                ]
+            );
+        }
     }
 }
