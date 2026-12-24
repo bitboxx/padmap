@@ -7,6 +7,12 @@ license.workspace = true
 padmap-core = { path = "../padmap-core" }
 serde_json = "1"
 clap = { version = "4", features = ["derive"] }
+[target.'cfg(target_os = "linux")'.dependencies]
+padmap-linux = { path = "../padmap-linux" }
+evdev = "0.13"
+libc = "0.2"
+sha2 = "0.10"
+
 [dev-dependencies]
 yaml-rust2 = "0.13"
 jsonschema = { version = "0.46", default-features = false }

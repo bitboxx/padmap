@@ -159,7 +159,25 @@ impl WindowClient {
 }
 /// Runs until the compositor disconnects. The callback never receives titles.
 pub fn run(emit: impl FnMut(Update) + Send + 'static) -> Result<(), Box<dyn std::error::Error>> {
-    let conn = Connection::connect_to_env()?;
+    let conn = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        Connection::connect_to_env()?
+    } else {
+        let runtime = std::path::PathBuf::from(
+            std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?,
+        );
+        use std::os::unix::fs::FileTypeExt;
+        let mut sockets = std::fs::read_dir(runtime)?
+            .filter_map(Result::ok)
+            .filter(|e| {
+                e.file_name().to_string_lossy().starts_with("wayland-")
+                    && e.file_type().is_ok_and(|t| t.is_socket())
+            })
+            .map(|e| e.path())
+            .collect::<Vec<_>>();
+        sockets.sort();
+        let path = sockets.first().ok_or("no Wayland socket found")?;
+        Connection::from_socket(std::os::unix::net::UnixStream::connect(path)?)?
+    };
     let mut queue = conn.new_event_queue();
     conn.display().get_registry(&queue.handle(), ());
     let mut state = State {

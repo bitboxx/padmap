@@ -11,7 +11,10 @@ impl Output {
         let keys: AttributeSet<KeyCode> = (1..=0x2ff).map(KeyCode).collect();
         Ok(Self {
             device: VirtualDevice::builder()?
-                .name("padmap keyboard")
+                .name(&format!(
+                    "{} keyboard",
+                    std::env::var("PADMAP_OUTPUT_PREFIX").unwrap_or_else(|_| "padmap".into())
+                ))
                 .with_keys(&keys)?
                 .build()?,
         })
@@ -38,7 +41,10 @@ impl Output {
         .collect();
         Ok(Self {
             device: VirtualDevice::builder()?
-                .name("padmap mouse")
+                .name(&format!(
+                    "{} mouse",
+                    std::env::var("PADMAP_OUTPUT_PREFIX").unwrap_or_else(|_| "padmap".into())
+                ))
                 .with_keys(&keys)?
                 .with_relative_axes(&axes)?
                 .build()?,

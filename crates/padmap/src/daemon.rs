@@ -1,0 +1,669 @@
+//! Linux orchestration. Only the main thread owns the deterministic engine.
+use crate::{Command, default_path, fail, print};
+use padmap_core::{Config, Engine, Input};
+use padmap_linux::{
+    devices::{self, DeviceInfo, DeviceSpec, RawEvent, Reader, Watcher},
+    kwin::KWin,
+    output::Output,
+    window,
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, BufRead, BufReader, Write},
+    os::unix::{
+        fs::{OpenOptionsExt, PermissionsExt},
+        net::{UnixListener, UnixStream},
+        process::CommandExt,
+    },
+    path::PathBuf,
+    process::{Command as Process, Stdio},
+    sync::mpsc::{self, Sender},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+fn socket() -> PathBuf {
+    std::env::var_os("PADMAP_SOCKET")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default())
+                .join("padmap.sock")
+        })
+}
+fn request(command: &str) -> io::Result<Value> {
+    let mut stream = UnixStream::connect(socket())?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    writeln!(stream, "{}", json!({"command":command}))?;
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line)?;
+    serde_json::from_str(&line).map_err(io::Error::other)
+}
+fn reply(v: Value) {
+    let code = v["exit_code"].as_i64().unwrap_or(0) as i32;
+    if code != 0 {
+        fail(code, v);
+    }
+    print(v);
+}
+// The successful detached child is intentionally reparented when this short-lived CLI exits.
+#[allow(clippy::zombie_processes)]
+pub(super) fn cli(command: Option<Command>) {
+    let (config, foreground) = match command {
+        None => (None, false),
+        Some(Command::Start { config, foreground }) => (config, foreground),
+        Some(Command::Devices) => {
+            let config = crate::load(None);
+            let specs = specs(&config);
+            match devices::list() {
+                Ok(list) => print(
+                    json!({"devices":list.iter().map(|d| json!({"name":d.name,"node":d.node,"phys":d.phys,"vendor":d.vendor,"product":d.product,"virtual":d.virtual_device,"matches":specs.iter().filter(|(_, s)|s.matches(d)).map(|(id,_)|id).collect::<Vec<_>>()})).collect::<Vec<_>>()}),
+                ),
+                Err(e) => fail(1, json!({"ok":false,"error":e.to_string()})),
+            }
+            return;
+        }
+        Some(c) => {
+            let name = match c {
+                Command::Stop => "stop",
+                Command::Enable => "enable",
+                Command::Disable => "disable",
+                Command::Reload => "reload",
+                Command::Status => "status",
+                _ => unreachable!(),
+            };
+            match request(name) {
+                Ok(v) => reply(v),
+                Err(e) => fail(3, json!({"running":false,"error":e.to_string()})),
+            }
+            return;
+        }
+    };
+    if let Ok(v) = request("status") {
+        reply(v);
+        return;
+    }
+    let path = config.unwrap_or_else(default_path);
+    // Validate before detaching, preserving structured YAML errors and exit 2.
+    let config = crate::load(Some(path.clone()));
+    if foreground {
+        if let Err(e) = run(path, config) {
+            fail(1, json!({"ok":false,"error":e.to_string()}));
+        }
+        return;
+    }
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state")
+        })
+        .join("padmap");
+    let spawn = || -> io::Result<std::process::Child> {
+        fs::create_dir_all(&state)?;
+        let log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(state.join("padmap.log"))?;
+        let mut cmd = Process::new(std::env::current_exe()?);
+        cmd.args(["start", "--foreground", "--config"])
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log);
+        // SAFETY: setsid is async-signal-safe and touches no Rust state after fork.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        cmd.spawn()
+    };
+    let mut child = spawn().unwrap_or_else(|e| fail(1, json!({"error":e.to_string()})));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        if let Ok(v) = request("status") {
+            reply(v);
+            return;
+        }
+        if child.try_wait().ok().flatten().is_some() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    fail(
+        1,
+        json!({"error":"daemon did not become ready within 2 seconds"}),
+    );
+}
+fn specs(c: &Config) -> Vec<(String, DeviceSpec)> {
+    c.0["devices"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(id, d)| {
+            let m = &d["match"];
+            (
+                id.clone(),
+                DeviceSpec {
+                    name: m["name"].as_str().unwrap().into(),
+                    phys: m["phys"].as_str().map(str::to_owned),
+                    vendor: m["vendor"].as_u64().map(|x| x as u16),
+                    product: m["product"].as_u64().map(|x| x as u16),
+                    virtual_device: m["virtual"].as_bool().unwrap_or(false),
+                },
+            )
+        })
+        .collect()
+}
+fn hash(c: &Config) -> String {
+    format!("{:x}", Sha256::digest(c.0.to_string()))
+}
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+enum Message {
+    Events(PathBuf, Vec<RawEvent>),
+    Lost(PathBuf),
+    Control(Value, Sender<Value>),
+    App(Option<String>),
+    WindowSource(bool),
+    Flat(bool),
+}
+enum ReaderControl {
+    Grab(bool, Sender<io::Result<()>>),
+    Stop,
+}
+struct Device {
+    id: String,
+    info: DeviceInfo,
+    controls: Sender<ReaderControl>,
+    handle: Option<thread::JoinHandle<()>>,
+    grabbed: bool,
+    axes: BTreeMap<u16, evdev::AbsInfo>,
+    values: BTreeMap<u16, i32>,
+}
+impl Drop for Device {
+    fn drop(&mut self) {
+        let _ = self.controls.send(ReaderControl::Stop);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+impl Device {
+    fn grab(&mut self, value: bool) -> io::Result<()> {
+        if self.grabbed == value {
+            return Ok(());
+        }
+        let (tx, rx) = mpsc::channel();
+        self.controls
+            .send(ReaderControl::Grab(value, tx))
+            .map_err(io::Error::other)?;
+        rx.recv_timeout(Duration::from_millis(100))
+            .map_err(io::Error::other)??;
+        self.grabbed = value;
+        Ok(())
+    }
+    fn open(
+        id: String,
+        info: DeviceInfo,
+        spec: &DeviceSpec,
+        tx: Sender<Message>,
+        grab: bool,
+    ) -> io::Result<Self> {
+        let mut reader = Reader::open(&info, spec)?;
+        reader.set_nonblocking(true)?;
+        let axes = reader.abs_info().unwrap_or_default().into_iter().collect();
+        if grab {
+            reader.grab()?;
+        }
+        let (controls, rx) = mpsc::channel();
+        let node = info.node.clone();
+        let handle = thread::spawn(move || {
+            loop {
+                while let Ok(c) = rx.try_recv() {
+                    match c {
+                        ReaderControl::Stop => return,
+                        ReaderControl::Grab(on, reply) => {
+                            let _ = reply.send(if on { reader.grab() } else { reader.ungrab() });
+                        }
+                    }
+                }
+                match reader.read() {
+                    Ok(events) => {
+                        if !events.is_empty()
+                            && tx.send(Message::Events(node.clone(), events)).is_err()
+                        {
+                            return;
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                    Err(_) => {
+                        let _ = tx.send(Message::Lost(node));
+                        return;
+                    }
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+        Ok(Self {
+            id,
+            info,
+            controls,
+            handle: Some(handle),
+            grabbed: grab,
+            axes,
+            values: BTreeMap::new(),
+        })
+    }
+    fn scale(&self, code: u16, trigger: bool) -> f64 {
+        let v = *self.values.get(&code).unwrap_or(&0) as f64;
+        let Some(info) = self.axes.get(&code) else {
+            return 0.0;
+        };
+        let (min, max) = (info.minimum() as f64, info.maximum() as f64);
+        if max <= min {
+            return 0.0;
+        }
+        if trigger {
+            ((v - min) / (max - min)).clamp(0.0, 1.0)
+        } else if v == 0.0 || v == -1.0 {
+            0.0
+        } else if v < 0.0 {
+            (v / -min).clamp(-1.0, 0.0)
+        } else {
+            (v / max).clamp(0.0, 1.0)
+        }
+    }
+    fn translate(&mut self, e: RawEvent, keys: bool) -> Vec<Input> {
+        if e.event_type == 1 {
+            if keys {
+                return vec![Input::button(
+                    format!("{:?}", evdev::KeyCode(e.code)),
+                    f64::from(e.value != 0),
+                )];
+            }
+            let name = match e.code {
+                304 => "a",
+                305 => "b",
+                307 => "x",
+                308 => "y",
+                310 => "lb",
+                311 => "rb",
+                314 => "back",
+                315 => "start",
+                316 => "guide",
+                317 => "ls",
+                318 => "rs",
+                _ => return vec![],
+            };
+            return vec![Input::button(name, f64::from(e.value != 0))];
+        }
+        if e.event_type != 3 || keys {
+            return vec![];
+        }
+        self.values.insert(e.code, e.value);
+        match e.code {
+            0 | 1 => vec![Input::stick(
+                "left_stick",
+                self.scale(0, false),
+                self.scale(1, false),
+            )],
+            3 | 4 => vec![Input::stick(
+                "right_stick",
+                self.scale(3, false),
+                self.scale(4, false),
+            )],
+            2 => vec![Input::button("lt", self.scale(2, true))],
+            5 => vec![Input::button("rt", self.scale(5, true))],
+            16 | 17 => {
+                let (negative, positive) = if e.code == 16 {
+                    ("dpad_left", "dpad_right")
+                } else {
+                    ("dpad_up", "dpad_down")
+                };
+                vec![
+                    Input::button(negative, f64::from(e.value < 0)),
+                    Input::button(positive, f64::from(e.value > 0)),
+                ]
+            }
+            _ => vec![],
+        }
+    }
+}
+struct Outputs {
+    keyboard: Output,
+    mouse: Output,
+    actions: Sender<String>,
+}
+impl Outputs {
+    fn emit(
+        &mut self,
+        events: Vec<padmap_core::Output>,
+        devices: &mut BTreeMap<PathBuf, Device>,
+        enabled: bool,
+    ) -> io::Result<()> {
+        let (mut keys, mut mouse) = (vec![], vec![]);
+        for out in events {
+            let e = out.event;
+            let code = e["code"].as_str().unwrap_or("");
+            let value = e["value"].as_i64().unwrap_or(0) as i32;
+            match e["type"].as_str().unwrap_or("") {
+                "key" => {
+                    if let Ok(code) = code.parse::<evdev::KeyCode>() {
+                        keys.push(RawEvent {
+                            event_type: 1,
+                            code: code.0,
+                            value,
+                        });
+                    }
+                }
+                "button" => {
+                    if let Ok(code) = code.parse::<evdev::KeyCode>() {
+                        mouse.push(RawEvent {
+                            event_type: 1,
+                            code: code.0,
+                            value,
+                        });
+                    }
+                }
+                "rel" => {
+                    if let Ok(code) = code.parse::<evdev::RelativeAxisCode>() {
+                        mouse.push(RawEvent {
+                            event_type: 2,
+                            code: code.0,
+                            value,
+                        });
+                    }
+                }
+                "kwin" => {
+                    let _ = self.actions.send(e["action"].as_str().unwrap_or("").into());
+                }
+                "grab" => {
+                    for d in devices.values_mut() {
+                        d.grab(enabled && e["value"] == true)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !keys.is_empty() {
+            self.keyboard.write(&keys)?;
+        }
+        if !mouse.is_empty() {
+            self.mouse.write(&mouse)?;
+        }
+        Ok(())
+    }
+}
+struct SocketGuard(PathBuf);
+impl Drop for SocketGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+fn run(path: PathBuf, config: Config) -> io::Result<()> {
+    let sock = socket();
+    // Never unlink an answering instance, and never unlink a non-socket path.
+    if let Ok(meta) = fs::symlink_metadata(&sock) {
+        use std::os::unix::fs::FileTypeExt;
+        if !meta.file_type().is_socket() || request("status").is_ok() {
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                "socket path already in use",
+            ));
+        }
+        fs::remove_file(&sock)?;
+    }
+    let listener = UnixListener::bind(&sock)?;
+    let _socket_guard = SocketGuard(sock.clone());
+    fs::set_permissions(sock, fs::Permissions::from_mode(0o600))?;
+    let (tx, rx) = mpsc::channel();
+    let control_tx = tx.clone();
+    thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+            let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
+            let mut line = String::new();
+            use std::io::Read;
+            if BufReader::new(&stream)
+                .take(65536)
+                .read_line(&mut line)
+                .is_err()
+            {
+                continue;
+            }
+            let result = if let Ok(v) = serde_json::from_str(&line) {
+                let (reply, rx) = mpsc::channel();
+                if control_tx.send(Message::Control(v, reply)).is_err() {
+                    break;
+                }
+                rx.recv()
+                    .unwrap_or(json!({"exit_code":1,"error":"daemon stopped"}))
+            } else {
+                json!({"exit_code":1,"error":"invalid JSON request"})
+            };
+            let _ = writeln!(stream, "{result}");
+        }
+    });
+    let keyboard = Output::keyboard()?;
+    let mouse = Output::mouse()?;
+    let (actions, action_rx) = mpsc::channel::<String>();
+    thread::spawn(move || {
+        let kwin = KWin::connect().ok();
+        for action in action_rx {
+            if let Some(k) = &kwin {
+                let _ = k.invoke_shortcut(&action);
+            }
+        }
+    });
+    let flat_tx = tx.clone();
+    thread::spawn(move || {
+        let name = format!(
+            "{} mouse",
+            std::env::var("PADMAP_OUTPUT_PREFIX").unwrap_or_else(|_| "padmap".into())
+        );
+        let end = Instant::now() + Duration::from_secs(3);
+        let mut flat = false;
+        if let Ok(k) = KWin::connect() {
+            while Instant::now() < end {
+                if let Ok(p) = k.device(&name)
+                    && k.set_flat(&p, true).is_ok()
+                {
+                    flat = true;
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+        let _ = flat_tx.send(Message::Flat(flat));
+    });
+    let window_tx = tx.clone();
+    thread::spawn(move || {
+        let result = window::run(move |u| match u {
+            window::Update::Global { .. } => {
+                let _ = window_tx.send(Message::WindowSource(true));
+            }
+            window::Update::Active(app) => {
+                let _ = window_tx.send(Message::App(app));
+            }
+            _ => {}
+        });
+        if result.is_err() { /* No titles or events are logged. */ }
+    });
+    let mut outputs = Outputs {
+        keyboard,
+        mouse,
+        actions,
+    };
+    let mut engine = Engine::new(config);
+    let mut device_specs = specs(engine.config());
+    let mut watcher = Watcher::new(device_specs.iter().map(|(_, s)| s.clone()).collect())?;
+    let mut devices = BTreeMap::<PathBuf, Device>::new();
+    let mut enabled = true;
+    let mut mouse_flat = false;
+    let mut active_app = None;
+    let mut window_source = "none";
+    let mut config_hash = hash(engine.config());
+    let mut loaded_at = now();
+    let mut last_error = Value::Null;
+    let start = Instant::now();
+    let mut next_tick = Instant::now();
+    let mut next_scan = Instant::now();
+    loop {
+        let t = start.elapsed().as_secs_f64() * 1000.0;
+        if Instant::now() >= next_scan {
+            let _ = watcher.poll()?;
+            let present = devices::list()?;
+            let lost: Vec<_> = devices
+                .keys()
+                .filter(|n| !present.iter().any(|d| &d.node == *n))
+                .cloned()
+                .collect();
+            if !lost.is_empty() {
+                outputs.emit(engine.release_all(t), &mut devices, enabled)?;
+                for n in lost {
+                    devices.remove(&n);
+                }
+            }
+            for info in present {
+                if devices.contains_key(&info.node) {
+                    continue;
+                }
+                if let Some((id, spec)) = device_specs.iter().find(|(_, s)| s.matches(&info))
+                    && let Ok(d) = Device::open(
+                        id.clone(),
+                        info.clone(),
+                        spec,
+                        tx.clone(),
+                        enabled && !engine.is_passthrough(),
+                    )
+                {
+                    devices.insert(info.node, d);
+                }
+            }
+            next_scan = Instant::now() + Duration::from_millis(100);
+        }
+        let period = Duration::from_secs_f64(1.0 / engine.config().tick_hz());
+        if Instant::now() >= next_tick {
+            if enabled {
+                outputs.emit(engine.tick(t), &mut devices, enabled)?;
+            }
+            next_tick += period;
+            if next_tick < Instant::now() {
+                next_tick = Instant::now() + period;
+            }
+        }
+        let message = match rx.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
+            Ok(m) => m,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(_) => break,
+        };
+        let t = start.elapsed().as_secs_f64() * 1000.0;
+        match message {
+            Message::Flat(v) => mouse_flat = v,
+            Message::WindowSource(v) => window_source = if v { "kwin-wayland" } else { "none" },
+            Message::App(app) => {
+                active_app = app;
+                outputs.emit(
+                    engine.set_app(active_app.as_deref(), t),
+                    &mut devices,
+                    enabled,
+                )?;
+            }
+            Message::Lost(node) => {
+                if devices.contains_key(&node) {
+                    outputs.emit(engine.release_all(t), &mut devices, enabled)?;
+                    devices.remove(&node);
+                }
+            }
+            Message::Events(node, events) => {
+                let mut out = vec![];
+                if let Some(d) = devices.get_mut(&node)
+                    && enabled
+                {
+                    let keys = engine.config().0["devices"][&d.id]["kind"] == "keys";
+                    for e in events {
+                        for input in d.translate(e, keys) {
+                            out.extend(engine.input(&d.id, input, t));
+                        }
+                    }
+                }
+                outputs.emit(out, &mut devices, enabled)?;
+            }
+            Message::Control(v, reply) => {
+                let mut response = None;
+                let mut stop = false;
+                let valid = v
+                    .as_object()
+                    .is_some_and(|o| o.len() == 1 && o.contains_key("command"));
+                match if valid {
+                    v["command"].as_str().unwrap_or("")
+                } else {
+                    ""
+                } {
+                    "status" => {}
+                    "stop" => {
+                        outputs.emit(engine.release_all(t), &mut devices, enabled)?;
+                        devices.clear();
+                        stop = true;
+                    }
+                    "enable" | "disable" => {
+                        outputs.emit(engine.release_all(t), &mut devices, enabled)?;
+                        enabled = v["command"] == "enable";
+                        for d in devices.values_mut() {
+                            d.grab(enabled && !engine.is_passthrough())?;
+                        }
+                    }
+                    "reload" => match fs::read_to_string(&path) {
+                        Ok(text) => match padmap_core::parse(&text) {
+                            Ok(c) => {
+                                outputs.emit(engine.replace_config(c, t), &mut devices, enabled)?;
+                                devices.clear();
+                                device_specs = specs(engine.config());
+                                watcher = Watcher::new(
+                                    device_specs.iter().map(|(_, s)| s.clone()).collect(),
+                                )?;
+                                config_hash = hash(engine.config());
+                                loaded_at = now();
+                                last_error = Value::Null;
+                                next_scan = Instant::now();
+                            }
+                            Err(errors) => {
+                                last_error = json!({"errors":errors});
+                                response = Some(json!({"ok":false,"exit_code":2,"errors":errors}));
+                            }
+                        },
+                        Err(e) => {
+                            last_error = json!({"error":e.to_string()});
+                            response =
+                                Some(json!({"ok":false,"exit_code":1,"error":e.to_string()}));
+                        }
+                    },
+                    _ => {
+                        response = Some(
+                            json!({"ok":false,"exit_code":1,"error":"unknown command or fields"}),
+                        )
+                    }
+                }
+                let status = || json!({"running":!stop,"pid":std::process::id(),"enabled":enabled,"config_path":path,"config_hash":config_hash,"loaded_at":loaded_at,"last_error":last_error,"window_source":window_source,"active_app":active_app,"active_layer":engine.active_layer(),"passthrough":engine.is_passthrough(),"mouse_flat":mouse_flat,"devices":devices.values().map(|d|json!({"id":d.id,"name":d.info.name,"node":d.info.node,"grabbed":d.grabbed})).collect::<Vec<_>>()});
+                let _ = reply.send(response.unwrap_or_else(status));
+                if stop {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
+}

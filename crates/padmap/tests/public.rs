@@ -358,6 +358,7 @@ fn forwarding_and_stubs() {
     );
     assert_eq!(v.len(), 2);
     assert_eq!(v[0]["code"], "KEY_PAUSE");
+    #[cfg(not(target_os = "linux"))]
     for cmd in [
         vec![],
         vec!["start"],
@@ -370,7 +371,7 @@ fn forwarding_and_stubs() {
     ] {
         let (c, v) = run(&cmd, &[]);
         assert_eq!(c, 1);
-        assert_eq!(v, [json!({"ok":false,"error":"not built yet"})]);
+        assert_eq!(v, [json!({"ok":false,"error":"daemon requires Linux"})]);
     }
 }
 

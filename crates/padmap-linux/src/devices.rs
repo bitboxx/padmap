@@ -96,6 +96,31 @@ impl Reader {
         }
         Ok(Self { device })
     }
+    /// Nonblocking readers service control commands even while idle.
+    pub fn set_nonblocking(&self, value: bool) -> io::Result<()> {
+        self.device.set_nonblocking(value)
+    }
+    pub fn abs_info(&self) -> io::Result<Vec<(u16, evdev::AbsInfo)>> {
+        Ok(self
+            .device
+            .get_abs_state()?
+            .into_iter()
+            .enumerate()
+            .map(|(code, info)| {
+                (
+                    code as u16,
+                    evdev::AbsInfo::new(
+                        info.value,
+                        info.minimum,
+                        info.maximum,
+                        info.fuzz,
+                        info.flat,
+                        info.resolution,
+                    ),
+                )
+            })
+            .collect())
+    }
     pub fn grab(&mut self) -> io::Result<()> {
         self.device.grab()
     }

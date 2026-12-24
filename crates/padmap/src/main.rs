@@ -71,6 +71,8 @@ fn load(path: Option<PathBuf>) -> Config {
         .unwrap_or_else(|e| fail(1, json!({"ok":false,"error":e.to_string()})));
     padmap_core::parse(&text).unwrap_or_else(|errors| fail(2, json!({"ok":false,"errors":errors})))
 }
+#[cfg(target_os = "linux")]
+mod daemon;
 fn main() {
     let cli = match Cli::try_parse() {
         Ok(c) => c,
@@ -108,7 +110,15 @@ fn main() {
             print(json!({"input":input,"values":values}));
         }
         Some(Command::Simulate { app, config }) => simulate(load(config), &app),
-        _ => fail(1, json!({"ok":false,"error":"not built yet"})),
+        command => {
+            #[cfg(target_os = "linux")]
+            daemon::cli(command);
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = command;
+                fail(1, json!({"ok":false,"error":"daemon requires Linux"}));
+            }
+        }
     }
 }
 fn emit(events: Vec<padmap_core::Output>) {

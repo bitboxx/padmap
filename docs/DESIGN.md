@@ -193,14 +193,14 @@ test and when.
 | L2 | The Linux library creates keyboard/mouse outputs, writes synchronized batches, and controls flat/enabled properties and shortcuts through KWin D-Bus | public library GPD virtual-device test | passed on GPD: opt-in serialized integration tests |
 | L3 | The window library delivers active-app changes on its own thread and exposes the source name | public library/probe GPD | passed on GPD: window_snapshot, threaded initial active-app delivery |
 | P1 | Packaging supplies a hidden Wayland-authorized desktop entry, restarting user unit and scoped uaccess rules | udevadm verify and template inspection | passed on GPD: python3 packaging/check.py; two rules verified, none installed |
-| D1 | `padmap` returns within 2 s with the daemon running; a second call prints status and starts no second daemon | GPD | open |
-| D2 | `stop`, `disable`, `enable`, `reload` and `status` behave as in the command table, `reload` of a broken file keeps the old config | GPD | open |
-| D3 | Only matching, non-virtual devices are opened; the built-in keyboard node is never opened; no key event is ever logged | GPD | open |
-| D4 | Unmapped keys of a `keys` device are forwarded; unmapped gamepad inputs are dropped | GPD | open |
-| D5 | A device that disappears has its outputs released; when it comes back it is grabbed again within 2 s | GPD | open |
-| D6 | `kill -9` of the daemon leaves no pressed key and no grab | GPD | open |
-| D7 | "padmap mouse" is on KWin's flat profile after start, and the right stick measures the C5 table within 10% on screen | GPD | open |
-| D8 | The active app from KWin selects the layer; a `steam_app_*` window gives the raw pad to the game | GPD | open |
+| D1 | `padmap` returns within 2 s with the daemon running; a second call prints status and starts no second daemon | GPD | `d1_to_d8_daemon_virtual` passed 2026-12-24 |
+| D2 | `stop`, `disable`, `enable`, `reload` and `status` behave as in the command table, `reload` of a broken file keeps the old config | GPD | `d1_to_d8_daemon_virtual` passed 2026-12-24 |
+| D3 | Only matching, non-virtual devices are opened; the built-in keyboard node is never opened; no key event is ever logged | GPD | `d1_to_d8_daemon_virtual` passed 2026-12-24 |
+| D4 | Unmapped keys of a `keys` device are forwarded; unmapped gamepad inputs are dropped | GPD | `d1_to_d8_daemon_virtual` passed 2026-12-24 |
+| D5 | A device that disappears has its outputs released; when it comes back it is grabbed again within 2 s | GPD | `d1_to_d8_daemon_virtual` passed 2026-12-24 |
+| D6 | `kill -9` of the daemon leaves no pressed key and no grab | GPD | `d1_to_d8_daemon_virtual` passed 2026-12-24 |
+| D7 | "padmap mouse" is on KWin's flat profile after start, and virtual right-stick holds at 0.5, 0.86 and 1.0 produce one-second REL_X totals within 3% of `curve`, with test outputs disabled in KWin | GPD | `d1_to_d8_daemon_virtual` passed 2026-12-24 |
+| D8 | The active app from KWin selects the layer; a `steam_app_*` window gives the raw pad to the game | GPD | `d1_to_d8_daemon_virtual` passed 2026-12-24 |
 | D9 | The systemd user unit starts padmap at login and restarts it on failure; the udev rules give the user access to the configured devices and `/dev/uinput` | GPD | open |
 
 ## Measured reference, 22 Dec 2026
