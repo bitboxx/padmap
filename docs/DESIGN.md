@@ -164,6 +164,8 @@ Rules:
 - Scroll output: REL_WHEEL_HI_RES and REL_HWHEEL_HI_RES (120 per notch) every tick with the fraction
   carried, and REL_WHEEL or REL_HWHEEL ±1 each time the carried total crosses a multiple of 120.
 - Pointer output: REL_X and REL_Y every tick with the fraction carried.
+- The engine ticks only while something can move. An input that wakes it starts the clock at its own
+  time, so the first tick counts from the input and not from the last idle wake.
 - Buttons are sent on the input event, not on the tick.
 - Unmapped keys of a `keys` device go out unchanged through "padmap keyboard". Unmapped inputs of a
   `gamepad` device are dropped.

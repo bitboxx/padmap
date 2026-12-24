@@ -290,6 +290,11 @@ impl Engine {
             return out;
         }
         if a.get("pointer").is_some() || a.get("scroll").is_some() {
+            // An input that wakes an idle engine starts its clock: the time spent idle produced
+            // nothing, and the first tick must not count it as motion or as an edge hold.
+            if !self.needs_tick() {
+                self.last_tick = t;
+            }
             let m = self.motion.entry(id).or_default();
             if input.input.ends_with("stick") {
                 m.x = input.x.clamp(-1.0, 1.0);

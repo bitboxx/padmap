@@ -693,3 +693,39 @@ fn edge_timer_restarts_after_rest_without_ticks() {
         "boost carried over from the previous push: {early} px in 80 ms"
     );
 }
+
+#[test]
+fn first_tick_after_idle_counts_from_the_input() {
+    // The daemon resumes the clock before it waits, and an idle wait lasts up to a second.
+    let mut c = padmap_core::parse(&std::fs::read_to_string(ENGINE).unwrap()).unwrap();
+    c.0["layers"]["base"]["pad"]["right_stick"] = json!({"pointer":{
+        "curve_px_per_s":{"power":1,"min":0,"max":100},
+        "edge":{"from":0.9,"after_ms":100,"ramp_ms":200,"max_factor":2}}});
+    let mut engine = padmap_core::Engine::new(c);
+    let stick = |x| padmap_core::Input::stick("right_stick", x, 0.0);
+    let moved = |engine: &mut padmap_core::Engine, from: f64, to: f64| {
+        let mut moved = 0;
+        let mut t = from;
+        while t < to {
+            t += 4.0;
+            for o in engine.tick(t) {
+                if o.event["code"] == "REL_X" {
+                    moved += o.event["value"].as_i64().unwrap();
+                }
+            }
+        }
+        moved
+    };
+    engine.resume_clock(0.0);
+    assert!(!engine.needs_tick());
+    engine.input("pad", stick(0.5), 900.0);
+    // 100 ms at 50 px/s is 5 px; counting from the last wake would give 50.
+    let half = moved(&mut engine, 900.0, 1000.0);
+    assert!(half <= 6, "{half} px in the first 100 ms at half tilt");
+    engine.input("pad", stick(0.0), 1000.0);
+    engine.resume_clock(1000.0);
+    engine.input("pad", stick(1.0), 1900.0);
+    // 80 ms at 100 px/s, before the edge boost starts.
+    let full = moved(&mut engine, 1900.0, 1980.0);
+    assert!(full <= 9, "{full} px in the first 80 ms at full tilt");
+}
