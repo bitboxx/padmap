@@ -47,6 +47,15 @@ CLI ──> Unix socket ──> daemon
 - **Privacy.** padmap never opens a device the config does not name, and never logs a key event of
   any device. Debug output counts events; it does not print them.
 
+## Code layout
+
+A Cargo workspace. `crates/padmap-core`: config, validation, schema, curves, engine; no platform code.
+`crates/padmap-linux`: evdev input, uinput output, the KWin window protocol, KWin over D-Bus.
+`crates/padmap`: the binary, the CLI, the control socket and the daemon loop (input threads send to
+one channel; the main thread runs the engine and ticks at `tick_hz`). `packaging/`: the `.desktop`
+file, the systemd user unit, the udev rule for `/dev/uinput`. `examples/<machine>/`: machine-specific
+udev rules.
+
 ## Command line
 
 Every command prints JSON on stdout (one object, or JSON lines for `simulate`). Exit codes: 0 ok,
