@@ -1,0 +1,9 @@
+version: 2
+devices:
+  pad: {kind: mouse, match: {name: 42}}
+layers:
+  base:
+    pad:
+      a: {key: 12}
+      right_stick: {pointer: {curve_px_per_s: {points: [[-0.1, 0], [1.1, 10]]}}}
+apps: wrong

@@ -1,0 +1,353 @@
+use serde_json::{Value, json};
+use std::{
+    io::Write,
+    process::{Command, Stdio},
+};
+const EXAMPLE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../examples/gpd-win-mini.yaml"
+);
+const ENGINE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/engine.yaml");
+fn run(args: &[&str], input: &[Value]) -> (i32, Vec<Value>) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_padmap"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        for v in input {
+            writeln!(stdin, "{v}").unwrap();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    (
+        out.status.code().unwrap(),
+        text.lines()
+            .map(|l| serde_json::from_str(l).unwrap_or_else(|_| panic!("non-JSON stdout: {l}")))
+            .collect(),
+    )
+}
+fn cli(args: &[&str]) -> Value {
+    let (code, v) = run(args, &[]);
+    assert_eq!(code, 0, "{v:?}");
+    assert_eq!(v.len(), 1);
+    v[0].clone()
+}
+fn sim(app: &str, events: &[Value]) -> Vec<Value> {
+    let (code, v) = run(&["simulate", "--app", app, "--config", ENGINE], events);
+    assert_eq!(code, 0, "{v:?}");
+    v
+}
+fn button(t: u64, name: &str, value: f64) -> Value {
+    json!({"t_ms":t,"device":"pad","input":name,"value":value})
+}
+fn stick(t: u64, name: &str, x: f64, y: f64) -> Value {
+    json!({"t_ms":t,"device":"pad","input":name,"x":x,"y":y})
+}
+fn end(t: u64) -> Value {
+    json!({"t_ms":t,"end":true})
+}
+fn total(events: &[Value], code: &str) -> i64 {
+    events
+        .iter()
+        .filter(|v| v["code"] == code)
+        .map(|v| v["value"].as_i64().unwrap())
+        .sum()
+}
+#[test]
+fn c1_check() {
+    assert_eq!(cli(&["check", EXAMPLE]), json!({"ok":true}));
+    for fixture in [
+        "broken-fields.yaml",
+        "broken-types.yaml",
+        "broken-semantic.yaml",
+    ] {
+        let path = format!("{}/tests/fixtures/{fixture}", env!("CARGO_MANIFEST_DIR"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let errors = padmap_core::parse(&text).unwrap_err();
+        assert!(errors.len() >= 4, "{errors:?}");
+        let (code, v) = run(&["check", &path], &[]);
+        assert_eq!(code, 2);
+        let a = v[0]["errors"].as_array().unwrap();
+        assert_eq!(a.len(), errors.len());
+        for e in a {
+            assert!(!e["path"].as_str().unwrap().is_empty());
+            assert!(e["line"].as_u64().unwrap() > 0);
+            assert!(e["column"].as_u64().unwrap() > 0);
+        }
+        if fixture == "broken-fields.yaml" {
+            for p in ["layers.base.pad.x.kye", "surprise", "tick_hz"] {
+                assert!(a.iter().any(|e| e["path"] == p), "{a:?}");
+            }
+        }
+    }
+}
+#[test]
+fn c2_schema() {
+    let s = cli(&["schema"]);
+    assert_eq!(s["$schema"], "https://json-schema.org/draft/2020-12/schema");
+    let validator = jsonschema::validator_for(&s).unwrap();
+    let example = padmap_core::parse(&std::fs::read_to_string(EXAMPLE).unwrap()).unwrap();
+    assert!(validator.is_valid(&example.0));
+    // Structural broken fixtures are decoded independently of padmap's validator.
+    for v in [
+        json!({"version":2,"devices":{},"layers":{}}),
+        json!({"version":1,"devices":{"pad":{"kind":"gamepad","match":{"name":"x"}}},"layers":{"base":{"pad":{"a":{"mouse":"invalid"}}}}}),
+    ] {
+        assert!(!validator.is_valid(&v));
+    }
+}
+#[test]
+fn c3_resolve() {
+    let base = cli(&["resolve", "--app", "unknown", "--config", EXAMPLE]);
+    let close = cli(&["resolve", "--app", "systemsettings", "--config", EXAMPLE]);
+    assert_eq!(base["pad"]["a"], close["pad"]["a"]);
+    assert_eq!(close["pad"]["x"], json!({"kwin":"Window Close"}));
+    assert_eq!(
+        cli(&["resolve", "--app", "steam_app_526870", "--config", EXAMPLE])["pad"]["a"],
+        json!({"key":"E"})
+    );
+    assert_eq!(
+        cli(&["resolve", "--app", "steam_app_1", "--config", EXAMPLE]),
+        json!({"passthrough":true})
+    );
+}
+#[test]
+fn c4_curve() {
+    let c = padmap_core::parse(&std::fs::read_to_string(EXAMPLE).unwrap()).unwrap();
+    for (path, at) in [
+        ("base.pad.lt", "0,0.02,0.5,0.9,1"),
+        ("satisfactory.pad.right_stick", "0,0.244,0.5,1"),
+    ] {
+        let v = cli(&["curve", "--input", path, "--at", at, "--config", EXAMPLE]);
+        for p in v["values"].as_array().unwrap() {
+            assert_eq!(
+                Some(p["rate"].as_f64().unwrap()),
+                c.curve(path, p["input"].as_f64().unwrap())
+            );
+        }
+    }
+}
+#[test]
+fn c5_measured() {
+    let expected = [
+        0.0, 0.3, 0.7, 2.3, 5.0, 10.0, 18.0, 28.0, 44.0, 64.0, 72.0, 196.0, 352.0, 608.0, 962.0,
+        1418.0, 2026.0, 2932.0, 2938.0,
+    ];
+    let v = cli(&[
+        "curve",
+        "--input",
+        "base.pad.right_stick",
+        "--at",
+        "0.01,0.05,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.84,0.86,0.88,0.9,0.92,0.94,0.96,0.98,1",
+        "--config",
+        EXAMPLE,
+    ]);
+    for (p, e) in v["values"].as_array().unwrap().iter().zip(expected) {
+        assert!((p["rate"].as_f64().unwrap() - e).abs() <= e * 0.01 + 1e-10);
+    }
+}
+#[test]
+fn e1_buttons() {
+    let v = sim(
+        "base",
+        &[
+            button(0, "a", 1.0),
+            button(1, "b", 1.0),
+            button(2, "x", 1.0),
+            button(3, "x", 1.0),
+            button(4, "a", 0.0),
+            button(5, "b", 0.0),
+            end(8),
+        ],
+    );
+    let codes: Vec<_> = v
+        .iter()
+        .filter(|v| v["type"] == "key")
+        .map(|v| (v["code"].as_str().unwrap(), v["value"].as_i64().unwrap()))
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            ("KEY_LEFTCTRL", 1),
+            ("KEY_W", 1),
+            ("KEY_W", 0),
+            ("KEY_LEFTCTRL", 0)
+        ]
+    );
+    assert_eq!(v.iter().filter(|v| v["type"] == "kwin").count(), 1);
+    assert_eq!(
+        v.iter()
+            .filter(|v| v["code"] == "BTN_LEFT")
+            .map(|v| v["value"].as_i64().unwrap())
+            .collect::<Vec<_>>(),
+        [1, 0]
+    );
+    assert_eq!(v[0]["t_ms"], 0.0);
+}
+#[test]
+fn e2_layers() {
+    let v = sim(
+        "base",
+        &[
+            button(0, "a", 1.0),
+            button(10, "y", 1.0),
+            button(20, "a", 1.0),
+            button(30, "y", 0.0),
+            button(40, "a", 1.0),
+            json!({"t_ms":50,"app":"different"}),
+            end(60),
+        ],
+    );
+    let keys: Vec<_> = v
+        .iter()
+        .map(|v| (v["code"].as_str().unwrap(), v["value"].as_i64().unwrap()))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            ("KEY_LEFTCTRL", 1),
+            ("KEY_W", 1),
+            ("KEY_W", 0),
+            ("KEY_LEFTCTRL", 0),
+            ("KEY_E", 1),
+            ("KEY_E", 0),
+            ("KEY_LEFTCTRL", 1),
+            ("KEY_W", 1),
+            ("KEY_W", 0),
+            ("KEY_LEFTCTRL", 0)
+        ]
+    );
+}
+#[test]
+fn e3_trigger_second() {
+    let v = sim("base", &[button(0, "rt", 0.5), end(1000)]);
+    assert!((total(&v, "REL_WHEEL_HI_RES") - 600).abs() <= 1);
+    assert_eq!(total(&v, "REL_WHEEL"), 5);
+    assert!(
+        v.iter()
+            .filter(|v| v["code"] == "REL_WHEEL_HI_RES")
+            .all(|v| v["t_ms"].as_f64().unwrap() % 4.0 == 0.0)
+    );
+    assert_eq!(
+        v.iter().filter(|v| v["code"] == "REL_WHEEL_HI_RES").count(),
+        250
+    );
+}
+#[test]
+fn e4_radial_second() {
+    let straight = sim("base", &[stick(0, "right_stick", 0.5, 0.0), end(1000)]);
+    let diagonal = sim("base", &[stick(0, "right_stick", 0.3, 0.4), end(1000)]);
+    assert_eq!(total(&straight, "REL_X"), 50);
+    let x = total(&diagonal, "REL_X") as f64;
+    let y = total(&diagonal, "REL_Y") as f64;
+    assert!((x.hypot(y) - 50.0).abs() <= 0.5);
+}
+#[test]
+fn e5_axis_scroll() {
+    let v = sim("scroll", &[stick(0, "left_stick", 0.2, -0.55), end(1000)]);
+    assert_eq!(total(&v, "REL_HWHEEL_HI_RES"), 0);
+    assert_eq!(total(&v, "REL_WHEEL_HI_RES"), 600);
+    let v = sim("scroll", &[stick(0, "left_stick", 1.0, 0.05), end(1000)]);
+    assert_eq!(total(&v, "REL_HWHEEL_HI_RES"), -1200);
+    assert_eq!(total(&v, "REL_WHEEL_HI_RES"), 0);
+}
+#[test]
+fn e6_thresholds() {
+    let v = sim(
+        "base",
+        &[
+            button(0, "lt", 0.499),
+            button(1, "lt", 0.5),
+            button(2, "lt", 0.48),
+            button(3, "lt", 0.479),
+            stick(4, "left_stick", 0.25, -0.25),
+            stick(5, "left_stick", 0.24, -0.24),
+            stick(6, "left_stick", 0.229, -0.229),
+            end(10),
+        ],
+    );
+    let times: Vec<_> = v
+        .iter()
+        .filter(|v| v["code"] == "KEY_SPACE")
+        .map(|v| v["t_ms"].as_f64().unwrap())
+        .collect();
+    assert_eq!(times, [1.0, 3.0]);
+    for k in ["KEY_W", "KEY_D"] {
+        let a: Vec<_> = v
+            .iter()
+            .filter(|v| v["code"] == k)
+            .map(|v| (v["t_ms"].as_f64().unwrap(), v["value"].as_i64().unwrap()))
+            .collect();
+        assert_eq!(a, [(4.0, 1), (6.0, 0)]);
+    }
+}
+#[test]
+fn e7_effects() {
+    let events = [button(0, "rt", 1.0), button(100, "rt", 0.0), end(1000)];
+    let off = sim("base", &events);
+    let on = sim("effects", &events);
+    assert_eq!(total(&off, "REL_WHEEL_HI_RES"), 120);
+    assert!((total(&on, "REL_WHEEL_HI_RES") - 237).abs() < 4);
+    let on = sim("effects", &[stick(0, "right_stick", 1.0, 0.0), end(1000)]);
+    let off = sim("base", &[stick(0, "right_stick", 1.0, 0.0), end(1000)]);
+    assert_eq!(total(&off, "REL_X"), 100);
+    let early: i64 = on
+        .iter()
+        .filter(|v| v["code"] == "REL_X" && v["t_ms"].as_f64().unwrap() <= 100.0)
+        .map(|v| v["value"].as_i64().unwrap())
+        .sum();
+    assert!(early < 10);
+    assert!(total(&on, "REL_X") > 130);
+}
+#[test]
+fn e8_passthrough() {
+    let v = sim(
+        "base",
+        &[
+            button(0, "a", 1.0),
+            json!({"t_ms":10,"app":"game"}),
+            button(11, "b", 1.0),
+            json!({"t_ms":20,"app":"base"}),
+            end(30),
+        ],
+    );
+    assert_eq!(v.len(), 6);
+    assert_eq!(v[2]["code"], "KEY_W");
+    assert_eq!(v[2]["value"], 0);
+    assert_eq!(v[4]["type"], "grab");
+    assert_eq!(v[4]["value"], false);
+    assert_eq!(v[5]["value"], true);
+}
+#[test]
+fn forwarding_and_stubs() {
+    let v = sim(
+        "base",
+        &[
+            json!({"t_ms":0,"device":"back","input":"pause","value":1}),
+            button(1, "guide", 1.0),
+            json!({"t_ms":2,"device":"back","input":"pause","value":0}),
+            end(4),
+        ],
+    );
+    assert_eq!(v.len(), 2);
+    assert_eq!(v[0]["code"], "KEY_PAUSE");
+    for cmd in [
+        vec![],
+        vec!["start"],
+        vec!["stop"],
+        vec!["enable"],
+        vec!["disable"],
+        vec!["reload"],
+        vec!["status"],
+        vec!["devices"],
+    ] {
+        let (c, v) = run(&cmd, &[]);
+        assert_eq!(c, 1);
+        assert_eq!(v, [json!({"ok":false,"error":"not built yet"})]);
+    }
+}

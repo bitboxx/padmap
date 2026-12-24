@@ -1,0 +1,37 @@
+version: 1
+devices:
+  pad: {kind: gamepad, match: {name: virtual}}
+  back: {kind: keys, match: {name: virtual-keys}}
+layers:
+  base:
+    pad:
+      a: {key: Ctrl+W}
+      b: {mouse: left}
+      x: {kwin: Window Close}
+      y: {layer: other}
+      lt: {key: Space, threshold: 0.5}
+      rt: {scroll: {direction: up, curve_notches_per_s: {power: 1, min: 0, max: 10}}}
+      right_stick: {pointer: {curve_px_per_s: {power: 1, min: 0, max: 100}}}
+      left_stick:
+        directions: {threshold: 0.25, up: {key: W}, down: {key: S}, left: {key: A}, right: {key: D}}
+  other:
+    pad:
+      a: {key: E}
+  scroll:
+    pad:
+      left_stick:
+        scroll:
+          vertical: {dead_zone: 0.1, curve_notches_per_s: {power: 1, min: 0, max: 10}}
+          horizontal: {dead_zone: 0.3, invert: true, curve_notches_per_s: {power: 1, min: 0, max: 10}}
+  effects:
+    pad:
+      rt: {scroll: {direction: up, glide_ms: 100, curve_notches_per_s: {power: 1, min: 0, max: 10}}}
+      right_stick:
+        pointer:
+          smoothing_ms: 100
+          curve_px_per_s: {power: 1, min: 0, max: 100}
+          edge: {from: 0.9, after_ms: 100, ramp_ms: 200, max_factor: 2}
+apps:
+  - {app: scroll, layer: scroll}
+  - {app: effects, layer: effects}
+  - {app: game, layer: passthrough}

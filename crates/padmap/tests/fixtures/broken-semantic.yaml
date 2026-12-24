@@ -1,0 +1,15 @@
+version: 1
+devices:
+  pad: {kind: gamepad, match: {name: virtual}}
+layers:
+  base:
+    extends: cycle
+    missing: {a: {key: W}}
+    pad:
+      banana: {key: W}
+      a: {key: NotAKey}
+      y: {layer: missing}
+      right_stick: {pointer: {curve_px_per_s: {points: [[0.5, 1], [0.2, 2]]}}}
+  cycle:
+    extends: base
+apps: [{app: '*', layer: missing}]

@@ -142,44 +142,106 @@ pub fn parse(text: &str) -> Result<Config, Vec<ConfigError>> {
             message: "expected exactly one YAML document".into(),
         });
     }
-    let validator = jsonschema::validator_for(&schema()).expect("built-in schema");
-    for e in validator.iter_errors(&value) {
-        let ptr = e.instance_path().to_string();
-        let mut path = String::new();
-        for part in ptr.split('/').skip(1) {
-            let part = part.replace("~1", "/").replace("~0", "~");
-            if part.parse::<usize>().is_ok() {
-                path.push_str(&format!("[{part}]"));
-            } else {
-                if !path.is_empty() {
-                    path.push('.');
-                }
-                path.push_str(&part);
-            }
-        }
-        // additionalProperties errors point to their parent; attach the offending key.
-        if let jsonschema::error::ValidationErrorKind::AdditionalProperties { unexpected } =
-            e.kind()
-        {
-            for k in unexpected {
-                let p = if path.is_empty() {
-                    k.clone()
-                } else {
-                    format!("{path}.{k}")
-                };
-                add_error(&mut r.errors, &r.marks, &p, &e.to_string());
-            }
-        } else {
-            add_error(&mut r.errors, &r.marks, &path, &e.to_string());
-        }
-    }
-    if r.errors.is_empty() {
-        validate_semantics(&value, &mut r.errors, &r.marks);
-    }
+    validate_structure(&value, &schema(), &schema(), "", &mut r.errors, &r.marks);
+    validate_semantics(&value, &mut r.errors, &r.marks);
     if r.errors.is_empty() {
         Ok(Config(value))
     } else {
         Err(r.errors)
+    }
+}
+// Select the relevant union branch before validating, retaining every leaf error.
+fn validate_structure(
+    v: &Value,
+    s: &Value,
+    root: &Value,
+    p: &str,
+    errors: &mut Vec<ConfigError>,
+    marks: &BTreeMap<String, (usize, usize)>,
+) {
+    if let Some(reference) = s["$ref"].as_str() {
+        validate_structure(
+            v,
+            root.pointer(&reference[1..]).unwrap(),
+            root,
+            p,
+            errors,
+            marks,
+        );
+        return;
+    }
+    for union in ["anyOf", "oneOf"] {
+        if let Some(branches) = s[union].as_array() {
+            // Action/curve unions have unique discriminating property names.
+            if s.get("type").is_none() {
+                let branch = if v.is_string() {
+                    branches.iter().find(|b| b.get("const").is_some())
+                } else {
+                    branches.iter().find(|b| {
+                        b.get("type") == Some(&json!("object"))
+                            && b.get("required").is_none_or(|r| {
+                                r.as_array().is_none_or(|a| {
+                                    a.iter().all(|k| v.get(k.as_str().unwrap()).is_some())
+                                })
+                            })
+                    })
+                };
+                if let Some(branch) = branch {
+                    validate_structure(v, branch, root, p, errors, marks);
+                    return;
+                }
+                if let Some(branch) = branches.iter().find(|b| {
+                    b.get("properties")
+                        .and_then(Value::as_object)
+                        .is_some_and(|o| o.keys().any(|k| v.get(k).is_some()))
+                }) {
+                    validate_structure(v, branch, root, p, errors, marks);
+                    return;
+                }
+            }
+        }
+    }
+    let mut local = s.clone();
+    if let Some(o) = local.as_object_mut() {
+        for key in ["properties", "additionalProperties", "items", "prefixItems"] {
+            o.remove(key);
+        }
+        o.insert("$defs".into(), root["$defs"].clone());
+    }
+    let validator = jsonschema::validator_for(&local).expect("schema fragment");
+    for e in validator.iter_errors(v) {
+        add_error(errors, marks, p, &e.to_string());
+    }
+    if let Some(o) = v.as_object() {
+        for (k, value) in o {
+            let path = if p.is_empty() {
+                k.clone()
+            } else {
+                format!("{p}.{k}")
+            };
+            if let Some(child) = s["properties"].get(k) {
+                validate_structure(value, child, root, &path, errors, marks);
+            } else if s["additionalProperties"] == false {
+                add_error(errors, marks, &path, "unknown field");
+            } else if s["additionalProperties"].is_object() {
+                validate_structure(
+                    value,
+                    &s["additionalProperties"],
+                    root,
+                    &path,
+                    errors,
+                    marks,
+                );
+            }
+        }
+    }
+    if let Some(a) = v.as_array() {
+        for (i, value) in a.iter().enumerate() {
+            let child = s["prefixItems"].get(i).or_else(|| s.get("items"));
+            if let Some(child) = child {
+                validate_structure(value, child, root, &format!("{p}[{i}]"), errors, marks);
+            }
+        }
     }
 }
 fn add_error(
@@ -236,8 +298,11 @@ fn validate_semantics(
     errors: &mut Vec<ConfigError>,
     marks: &BTreeMap<String, (usize, usize)>,
 ) {
-    let layers = v["layers"].as_object().unwrap();
-    let devices = v["devices"].as_object().unwrap();
+    let Some(layers) = v["layers"].as_object() else {
+        return;
+    };
+    let empty = serde_json::Map::new();
+    let devices = v["devices"].as_object().unwrap_or(&empty);
     let mut err = |p: &str, m: &str| add_error(errors, marks, p, m);
     let exists = |s: &str| s == "passthrough" || layers.contains_key(s);
     let default = v["default_layer"].as_str().unwrap_or("base");
@@ -261,7 +326,7 @@ fn validate_semantics(
             }
             current = parent;
         }
-        for (dev, inputs) in layer.as_object().unwrap() {
+        for (dev, inputs) in layer.as_object().unwrap_or(&empty) {
             if dev == "extends" {
                 continue;
             }
@@ -270,7 +335,7 @@ fn validate_semantics(
                 err(&p, "unknown device");
                 continue;
             };
-            for (input, action) in inputs.as_object().unwrap() {
+            for (input, action) in inputs.as_object().unwrap_or(&empty) {
                 let p = format!("{p}.{input}");
                 let stick = input == "left_stick" || input == "right_stick";
                 let trigger = input == "lt" || input == "rt";
@@ -315,10 +380,10 @@ fn validate_semantics(
         }
     }
     for (i, rule) in v["apps"].as_array().into_iter().flatten().enumerate() {
-        if !exists(rule["layer"].as_str().unwrap()) {
+        if !exists(rule["layer"].as_str().unwrap_or("")) {
             err(&format!("apps[{i}].layer"), "unknown layer");
         }
-        if glob::Pattern::new(rule["app"].as_str().unwrap()).is_err() {
+        if glob::Pattern::new(rule["app"].as_str().unwrap_or("")).is_err() {
             err(&format!("apps[{i}].app"), "invalid glob");
         }
     }
@@ -331,15 +396,17 @@ fn validate_semantics(
                     }
                 }
             }
-            if let Some(l) = o.get("layer").and_then(Value::as_str) {
-                if !exists(l) {
-                    err(&format!("{p}.layer"), "unknown layer");
-                }
+            if let Some(l) = o.get("layer").and_then(Value::as_str)
+                && !exists(l)
+            {
+                err(&format!("{p}.layer"), "unknown layer");
             }
             if let Some(points) = o.get("points").and_then(Value::as_array) {
                 let mut prev = -1.0;
                 for (i, pt) in points.iter().enumerate() {
-                    let x = pt[0].as_f64().unwrap();
+                    let Some(x) = pt.get(0).and_then(Value::as_f64) else {
+                        continue;
+                    };
                     if x <= prev {
                         err(
                             &format!("{p}.points[{i}][0]"),
@@ -349,13 +416,11 @@ fn validate_semantics(
                     prev = x;
                 }
             }
-            if o.contains_key("dead_zone") || o.contains_key("outer_dead_zone") {
-                if crate::curve::number(v, "dead_zone", 0.0)
-                    + crate::curve::number(v, "outer_dead_zone", 0.0)
-                    >= 1.0
-                {
-                    err(p, "dead zones must sum to less than one");
-                }
+            if crate::curve::number(v, "dead_zone", 0.0)
+                + crate::curve::number(v, "outer_dead_zone", 0.0)
+                >= 1.0
+            {
+                err(p, "dead zones must sum to less than one");
             }
             for (k, v) in o {
                 walk(v, &format!("{p}.{k}"), err, exists);
@@ -371,8 +436,10 @@ impl Config {
     pub fn layer_for_app(&self, app: Option<&str>) -> String {
         if let Some(app) = app {
             for rule in self.0["apps"].as_array().into_iter().flatten() {
-                if glob::Pattern::new(rule["app"].as_str().unwrap()).is_ok_and(|p| p.matches(app)) {
-                    return rule["layer"].as_str().unwrap().into();
+                if glob::Pattern::new(rule["app"].as_str().unwrap_or(""))
+                    .is_ok_and(|p| p.matches(app))
+                {
+                    return rule["layer"].as_str().unwrap_or("").into();
                 }
             }
         }

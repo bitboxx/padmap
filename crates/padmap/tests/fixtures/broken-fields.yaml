@@ -1,0 +1,11 @@
+version: 1
+devices:
+  pad: {kind: gamepad, match: {name: virtual}}
+layers:
+  base:
+    pad:
+      x: {kye: W}
+      a: {mouse: unknown}
+      rt: {scroll: {direction: down, curve_notches_per_s: {power: -1, min: 0, max: 10}}}
+tick_hz: false
+surprise: 1
