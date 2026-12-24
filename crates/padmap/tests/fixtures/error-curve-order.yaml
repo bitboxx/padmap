@@ -1,0 +1,6 @@
+version: 1
+devices: {pad: {kind: gamepad, match: {name: virtual}}}
+layers:
+  base:
+    pad:
+      right_stick: {pointer: {curve_px_per_s: {points: [[0.5, 1], [0.2, 2]]}}}

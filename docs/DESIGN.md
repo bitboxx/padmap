@@ -112,6 +112,8 @@ apps:                           # tried in order, first match wins; no match: de
 
 Rules:
 
+- Errors have one most-specific YAML path with line and column, a message under 200 characters naming the bad value, and, for known choices, up to 20 closest-first `expected` values and a `hint` when edit distance is at most 2.
+
 - Parsing is strict. An unknown key, a wrong type, an unknown device, input, key name, mouse button
   or layer, an `extends` cycle, a curve with x outside 0..1 or not increasing: each is an error with
   its YAML path (`layers.base.pad.x.kye`) and line and column. `check` reports all errors, not the
@@ -180,6 +182,7 @@ test and when.
 | C3 | `resolve` returns the merged layer by `extends`, the first matching app rule wins, no match gives `default_layer`, `passthrough` gives `{"passthrough": true}` | CLI | `c3_resolve` passed 2026-12-24 |
 | C4 | `curve` returns the same values the engine uses; points are monotone cubic, never overshoot; expo and power match their formulas | unit + CLI | `c4_curve + config::tests::c4_curves` passed 2026-12-24 |
 | C5 | On the example config, `curve` for `base.pad.right_stick` equals the 22 Dec 2026 table within 1% at every listed tilt | golden | `c5_measured` passed 2026-12-24 |
+| C6 | `check` reports each problem once with concise, actionable diagnostics and ranked choices, without changing validity or schema | CLI | `c6_errors` pending |
 | E1 | A `key` chord presses in order and releases in reverse; `mouse` mirrors the input; `kwin` emits once on press | simulate | `e1_buttons` passed 2026-12-24 |
 | E2 | A held `layer` action applies its layer while held; every output held when a layer or app changes is released first | simulate | `e2_layers` passed 2026-12-24 |
 | E3 | Trigger scroll over 1 s at a fixed value emits curve × 120 hi-res units ±1, at `tick_hz`, with REL_WHEEL steps at every 120 | simulate | `e3_trigger_second` passed 2026-12-24 |
