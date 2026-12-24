@@ -219,6 +219,8 @@ test and when.
 
 | R4 | Socket creation is owner-only at bind, live listeners are never treated as stale, and start ownership is serialized | Linux socket regression + virtual daemon | socket regression passed; virtual test pending |
 
+| R5 | Reader messages carry a grab/open epoch so queued input or loss from a retired reader cannot affect a new session | epoch regression + virtual daemon | pending |
+
 ## Measured reference, 22 Dec 2026
 
 Right stick on Input Remapper 2.2.1 with the presets this config ports, on-screen px/s with the flat

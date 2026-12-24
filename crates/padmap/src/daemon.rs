@@ -172,18 +172,27 @@ fn now() -> u64 {
         .as_secs()
 }
 enum Message {
-    Events(PathBuf, Vec<RawEvent>),
-    Lost(PathBuf),
+    Events(PathBuf, u64, Vec<RawEvent>),
+    Lost(PathBuf, u64),
     Control(Value, Sender<Value>),
     App(Option<String>),
     WindowSource(bool),
     Flat(bool),
 }
 enum ReaderControl {
-    Grab(bool, Sender<io::Result<()>>),
+    Grab(bool, u64, Sender<io::Result<()>>),
     Stop,
 }
+fn fresh_epoch() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+fn current_epoch(message: u64, device: u64) -> bool {
+    message == device
+}
 struct Device {
+    epoch: u64,
     id: String,
     info: DeviceInfo,
     controls: Sender<ReaderControl>,
@@ -208,8 +217,10 @@ impl Device {
             return Ok(());
         }
         let (tx, rx) = mpsc::channel();
+        self.epoch = fresh_epoch();
+        self.values.clear();
         self.controls
-            .send(ReaderControl::Grab(value, tx))
+            .send(ReaderControl::Grab(value, self.epoch, tx))
             .map_err(io::Error::other)?;
         self.wake.write_all(&[1])?;
         rx.recv_timeout(Duration::from_millis(100))
@@ -234,27 +245,40 @@ impl Device {
         let (wake, mut reader_wake) = UnixStream::pair()?;
         reader_wake.set_nonblocking(true)?;
         let node = info.node.clone();
+        let epoch = fresh_epoch();
         let handle = thread::spawn(move || {
+            let mut active = grab;
+            let mut epoch = epoch;
             loop {
                 while let Ok(c) = rx.try_recv() {
                     match c {
                         ReaderControl::Stop => return,
-                        ReaderControl::Grab(on, reply) => {
-                            let _ = reply.send(if on { reader.grab() } else { reader.ungrab() });
+                        ReaderControl::Grab(on, next_epoch, reply) => {
+                            // Discard events queued on the ungrabbed side of the boundary.
+                            while reader.read().is_ok_and(|events| !events.is_empty()) {}
+                            let result = if on { reader.grab() } else { reader.ungrab() };
+                            if result.is_ok() {
+                                active = on;
+                                epoch = next_epoch;
+                            }
+                            let _ = reply.send(result);
                         }
                     }
                 }
                 match reader.read() {
                     Ok(events) => {
-                        if !events.is_empty()
-                            && tx.send(Message::Events(node.clone(), events)).is_err()
+                        if active
+                            && !events.is_empty()
+                            && tx
+                                .send(Message::Events(node.clone(), epoch, events))
+                                .is_err()
                         {
                             return;
                         }
                     }
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                     Err(_) => {
-                        let _ = tx.send(Message::Lost(node));
+                        let _ = tx.send(Message::Lost(node, epoch));
                         return;
                     }
                 }
@@ -274,7 +298,7 @@ impl Device {
                 // SAFETY: both owned descriptors and the array remain live during poll.
                 let result = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) };
                 if result < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-                    let _ = tx.send(Message::Lost(node));
+                    let _ = tx.send(Message::Lost(node, epoch));
                     return;
                 }
                 use std::io::Read;
@@ -282,6 +306,7 @@ impl Device {
             }
         });
         Ok(Self {
+            epoch,
             id,
             info,
             controls,
@@ -660,16 +685,21 @@ fn run(path: PathBuf, config: Config) -> io::Result<()> {
                     enabled,
                 )?;
             }
-            Message::Lost(node) => {
-                if devices.contains_key(&node) {
+            Message::Lost(node, epoch) => {
+                if devices
+                    .get(&node)
+                    .is_some_and(|d| current_epoch(epoch, d.epoch))
+                {
                     outputs.emit(engine.release_all(t), &mut devices, enabled)?;
                     devices.remove(&node);
                 }
             }
-            Message::Events(node, events) => {
+            Message::Events(node, epoch, events) => {
                 let mut out = vec![];
                 if let Some(d) = devices.get_mut(&node)
                     && enabled
+                    && d.grabbed
+                    && current_epoch(epoch, d.epoch)
                 {
                     let keys = engine.config().0["devices"][&d.id]["kind"] == "keys";
                     for e in events {
@@ -763,5 +793,18 @@ mod review_tests {
         drop(listener);
         assert!(socket_is_stale(&path));
         fs::remove_file(path).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod epoch_tests {
+    use super::*;
+    #[test]
+    fn queued_events_cannot_cross_grab_or_reopen() {
+        // Reader queued a press, control disable/enable executes before it is consumed.
+        assert!(!current_epoch(1, 2));
+        assert!(current_epoch(2, 2));
+        // An ENODEV from an old reader cannot remove a new device on the same node.
+        assert!(!current_epoch(2, 3));
     }
 }
