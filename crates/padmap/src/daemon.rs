@@ -188,6 +188,7 @@ struct Device {
     id: String,
     info: DeviceInfo,
     controls: Sender<ReaderControl>,
+    wake: UnixStream,
     handle: Option<thread::JoinHandle<()>>,
     grabbed: bool,
     axes: BTreeMap<u16, evdev::AbsInfo>,
@@ -196,6 +197,7 @@ struct Device {
 impl Drop for Device {
     fn drop(&mut self) {
         let _ = self.controls.send(ReaderControl::Stop);
+        let _ = self.wake.write_all(&[1]);
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
@@ -210,6 +212,7 @@ impl Device {
         self.controls
             .send(ReaderControl::Grab(value, tx))
             .map_err(io::Error::other)?;
+        self.wake.write_all(&[1])?;
         rx.recv_timeout(Duration::from_millis(100))
             .map_err(io::Error::other)??;
         self.grabbed = value;
@@ -229,6 +232,8 @@ impl Device {
             reader.grab()?;
         }
         let (controls, rx) = mpsc::channel();
+        let (wake, mut reader_wake) = UnixStream::pair()?;
+        reader_wake.set_nonblocking(true)?;
         let node = info.node.clone();
         let handle = thread::spawn(move || {
             loop {
@@ -254,13 +259,34 @@ impl Device {
                         return;
                     }
                 }
-                thread::sleep(Duration::from_millis(1));
+                use std::os::fd::AsRawFd;
+                let mut fds = [
+                    libc::pollfd {
+                        fd: reader.raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                    libc::pollfd {
+                        fd: reader_wake.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                ];
+                // SAFETY: both owned descriptors and the array remain live during poll.
+                let result = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) };
+                if result < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                    let _ = tx.send(Message::Lost(node));
+                    return;
+                }
+                use std::io::Read;
+                let _ = reader_wake.read(&mut [0; 64]);
             }
         });
         Ok(Self {
             id,
             info,
             controls,
+            wake,
             handle: Some(handle),
             grabbed: grab,
             axes,
@@ -570,10 +596,15 @@ fn run(path: PathBuf, config: Config) -> io::Result<()> {
                     devices.insert(info.node, d);
                 }
             }
-            next_scan = Instant::now() + Duration::from_millis(100);
+            next_scan = Instant::now() + Duration::from_secs(1);
         }
         let period = Duration::from_secs_f64(1.0 / engine.config().tick_hz());
-        if Instant::now() >= next_tick {
+        let ticking = enabled && engine.needs_tick();
+        if !ticking {
+            engine.resume_clock(t);
+            next_tick = Instant::now() + period;
+        }
+        if ticking && Instant::now() >= next_tick {
             if enabled {
                 outputs.emit(engine.tick(t), &mut devices, enabled)?;
             }
@@ -582,7 +613,12 @@ fn run(path: PathBuf, config: Config) -> io::Result<()> {
                 next_tick = Instant::now() + period;
             }
         }
-        let message = match rx.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
+        let deadline = if ticking {
+            next_tick.min(next_scan)
+        } else {
+            next_scan
+        };
+        let message = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(m) => m,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(_) => break,

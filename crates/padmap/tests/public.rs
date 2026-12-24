@@ -560,3 +560,32 @@ fn release_all_cancels_held_layer() {
             .any(|e| e.event["code"] == "KEY_W")
     );
 }
+
+#[test]
+fn idle_motion_does_not_need_ticks() {
+    let c = padmap_core::parse(&std::fs::read_to_string(ENGINE).unwrap()).unwrap();
+    let mut e = padmap_core::Engine::new(c);
+    assert!(!e.needs_tick());
+    e.input(
+        "pad",
+        padmap_core::Input::stick("right_stick", 0.5, 0.0),
+        0.0,
+    );
+    assert!(e.needs_tick());
+    e.tick(4.0);
+    e.input(
+        "pad",
+        padmap_core::Input::stick("right_stick", 0.0, 0.0),
+        4.0,
+    );
+    assert!(!e.needs_tick());
+    e.set_app(Some("effects"), 4.0);
+    e.input("pad", padmap_core::Input::button("rt", 1.0), 4.0);
+    e.tick(8.0);
+    e.input("pad", padmap_core::Input::button("rt", 0.0), 8.0);
+    assert!(e.needs_tick());
+    for t in (12..3000).step_by(4) {
+        e.tick(f64::from(t));
+    }
+    assert!(!e.needs_tick());
+}

@@ -213,7 +213,7 @@ test and when.
 | Row | Sentence | Test | Status |
 |---|---|---|---|
 | R1 | Release-all cancels held layers when disable or loss prevents their physical release | public engine `release_all_cancels_held_layer` | passed after reproduced failure |
-| R2 | Idle readers block in poll and engine ticks run only for motion, smoothing or glide; hotplug reconciliation is at most once per second | public engine and 30 s virtual GPD measurement | regression reproduced; repair pending |
+| R2 | Idle readers block in poll and engine ticks run only for motion, smoothing or glide; hotplug reconciliation is at most once per second | public engine and 30 s virtual GPD measurement | passed: 30 s idle reduced from 331 CPU ticks / 55354 switches to 14 / 153 |
 
 ## Measured reference, 22 Dec 2026
 

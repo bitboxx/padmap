@@ -287,6 +287,17 @@ fn d1_to_d8_daemon_virtual() {
             .any(|d| d["node"] == excluded_node.to_str().unwrap()
                 && d["matches"].as_array().unwrap().is_empty())
     );
+    // Resting virtual inputs: count every thread, not just the main loop.
+    let before = idle_sample(pid);
+    thread::sleep(Duration::from_secs(30));
+    let after = idle_sample(pid);
+    let cpu = after.0 - before.0;
+    let switches = after.1 - before.1;
+    eprintln!("idle 30s: cpu_ticks={cpu}, context_switches={switches}");
+    assert!(
+        switches < 1000,
+        "idle reader/tick polling: {switches} switches"
+    );
     // D4: unmapped keyboard forwarded, unmapped pad dropped; mapped mouse button immediate.
     emit(&mut keys, 1, 119, 1);
     received(&mut keyboard, 119, 1);
@@ -475,3 +486,35 @@ fn d1_to_d8_daemon_virtual() {
     assert_eq!(test.command(&["status"]).0, 3);
 }
 use std::os::unix::fs::PermissionsExt;
+
+fn idle_sample(pid: u32) -> (u64, u64) {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let fields: Vec<_> = stat
+        .rsplit_once(") ")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .collect();
+    let cpu = fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap();
+    let switches = fs::read_dir(format!("/proc/{pid}/task"))
+        .unwrap()
+        .map(|entry| {
+            fs::read_to_string(entry.unwrap().path().join("status"))
+                .unwrap()
+                .lines()
+                .filter(|line| {
+                    line.starts_with("voluntary_ctxt_switches:")
+                        || line.starts_with("nonvoluntary_ctxt_switches:")
+                })
+                .map(|line| {
+                    line.split_whitespace()
+                        .nth(1)
+                        .unwrap()
+                        .parse::<u64>()
+                        .unwrap()
+                })
+                .sum::<u64>()
+        })
+        .sum();
+    (cpu, switches)
+}

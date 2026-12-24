@@ -323,6 +323,35 @@ impl Engine {
         }
         out
     }
+    /// Whether advancing the clock can still produce motion.
+    pub fn needs_tick(&self) -> bool {
+        !self.is_passthrough()
+            && self.motion.iter().any(|(id, m)| {
+                let Some((device, input)) = id.split_once('.') else {
+                    return false;
+                };
+                let a = &self.mapping[device][input];
+                if let Some(p) = a.get("pointer") {
+                    rate(p, m.x.hypot(m.y).min(1.0)) != 0.0
+                        || (number(p, "smoothing_ms", 0.0) > 0.0
+                            && (m.sx.hypot(m.sy) > 1e-6 || m.x.hypot(m.y) > 1e-6))
+                } else if let Some(s) = a.get("scroll") {
+                    (if s["direction"].is_string() {
+                        rate(s, m.x) != 0.0
+                    } else {
+                        axis_rate(&s["horizontal"], m.x) != 0.0
+                            || axis_rate(&s["vertical"], -m.y) != 0.0
+                    }) || m.vx != 0.0
+                        || m.vy != 0.0
+                } else {
+                    false
+                }
+            })
+    }
+    /// Reset the integration origin when waking from an idle wait.
+    pub fn resume_clock(&mut self, t: f64) {
+        self.last_tick = t;
+    }
     pub fn tick(&mut self, t: f64) -> Vec<Output> {
         let dt = (t - self.last_tick).max(0.0) / 1000.0;
         self.last_tick = t;

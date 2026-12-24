@@ -96,6 +96,11 @@ impl Reader {
         }
         Ok(Self { device })
     }
+    /// Descriptor for blocking readiness waits; the reader retains ownership.
+    pub fn raw_fd(&self) -> std::os::fd::RawFd {
+        use std::os::fd::AsRawFd;
+        self.device.as_raw_fd()
+    }
     /// Nonblocking readers service control commands even while idle.
     pub fn set_nonblocking(&self, value: bool) -> io::Result<()> {
         self.device.set_nonblocking(value)
