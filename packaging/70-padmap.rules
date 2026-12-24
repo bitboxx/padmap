@@ -1,0 +1,2 @@
+# Allow the active local session to create padmap output devices.
+SUBSYSTEM=="misc", KERNEL=="uinput", TAG+="uaccess"

@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=padmap
+NoDisplay=true
+Exec=@BINDIR@/padmap
+X-KDE-Wayland-Interfaces=org_kde_plasma_window_management

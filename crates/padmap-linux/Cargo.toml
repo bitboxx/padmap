@@ -1,0 +1,16 @@
+[package]
+name = "padmap-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+evdev = "0.13"
+glob = "0.3"
+inotify = "0.11"
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+wayland-client = "0.31"
+wayland-protocols-plasma = { version = "0.3", features = ["client"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+serde_json = "1"
