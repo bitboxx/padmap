@@ -101,6 +101,11 @@ impl Engine {
         &self.config
     }
     pub fn release_all(&mut self, t: f64) -> Vec<Output> {
+        self.switches.clear();
+        let layer = self.config.layer_for_app(self.app.as_deref());
+        self.change(layer, t)
+    }
+    fn release_outputs(&mut self, t: f64) -> Vec<Output> {
         let mut out = vec![];
         let held = std::mem::take(&mut self.held);
         for (_, h) in held {
@@ -114,7 +119,7 @@ impl Engine {
     }
     fn change(&mut self, layer: String, t: f64) -> Vec<Output> {
         let was = self.is_passthrough();
-        let mut out = self.release_all(t);
+        let mut out = self.release_outputs(t);
         self.layer = layer;
         self.mapping = self.config.resolve_layer(&self.layer);
         if was != self.is_passthrough() {
@@ -135,7 +140,7 @@ impl Engine {
     }
     pub fn replace_config(&mut self, config: Config, t: f64) -> Vec<Output> {
         let was = self.is_passthrough();
-        let mut out = self.release_all(t);
+        let mut out = self.release_outputs(t);
         self.config = config;
         self.switches.clear();
         self.layer = self.config.layer_for_app(self.app.as_deref());

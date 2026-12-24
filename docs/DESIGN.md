@@ -208,6 +208,13 @@ test and when.
 | D8 | The active app from KWin selects the layer; a `steam_app_*` window gives the raw pad to the game | GPD | `d1_to_d8_daemon_virtual` passed 2026-12-24 |
 | D9 | The systemd user unit starts padmap at login and restarts it on failure; the udev rules give the user access to the configured devices and `/dev/uinput` | GPD | `packaging/check.py` + `systemd-analyze --user verify` passed 2026-12-24 (verification only; not installed) |
 
+## Review regressions
+
+| Row | Sentence | Test | Status |
+|---|---|---|---|
+| R1 | Release-all cancels held layers when disable or loss prevents their physical release | public engine `release_all_cancels_held_layer` | passed after reproduced failure |
+| R2 | Idle readers block in poll and engine ticks run only for motion, smoothing or glide; hotplug reconciliation is at most once per second | public engine and 30 s virtual GPD measurement | regression reproduced; repair pending |
+
 ## Measured reference, 22 Dec 2026
 
 Right stick on Input Remapper 2.2.1 with the presets this config ports, on-screen px/s with the flat

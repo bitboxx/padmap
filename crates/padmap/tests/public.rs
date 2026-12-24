@@ -542,3 +542,21 @@ fn c6_errors() {
         }
     }
 }
+
+#[test]
+fn release_all_cancels_held_layer() {
+    let c = padmap_core::parse(&std::fs::read_to_string(ENGINE).unwrap()).unwrap();
+    let mut engine = padmap_core::Engine::new(c);
+    engine.input("pad", padmap_core::Input::button("y", 1.0), 0.0);
+    assert_eq!(engine.active_layer(), "other");
+    // Disable or device loss discards the eventual physical release.
+    engine.release_all(1.0);
+    assert_eq!(engine.active_layer(), "base");
+    engine.input("pad", padmap_core::Input::button("a", 1.0), 2.0);
+    assert!(
+        engine
+            .release_all(3.0)
+            .iter()
+            .any(|e| e.event["code"] == "KEY_W")
+    );
+}
