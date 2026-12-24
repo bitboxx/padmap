@@ -445,3 +445,100 @@ fn c1_evdev_extended_names_regression() {
         .replace("key: E", "key: Assistant");
     assert!(padmap_core::parse(&text).is_ok());
 }
+
+#[test]
+fn c6_errors() {
+    for (fixture, paths, choice, hint) in [
+        (
+            "broken",
+            vec![
+                "apps[1].layer",
+                "layers.base.pad.dpad_up.key",
+                "layers.base.pad.x.kye",
+            ],
+            "",
+            "",
+        ),
+        (
+            "error-unknown-field",
+            vec!["layers.base.pad.x.kye"],
+            "key",
+            "key",
+        ),
+        (
+            "error-unknown-layer",
+            vec!["layers.base.pad.x.layer"],
+            "base",
+            "base",
+        ),
+        (
+            "error-unknown-key",
+            vec!["layers.base.pad.x.key"],
+            "Up",
+            "Up",
+        ),
+        (
+            "error-unknown-mouse",
+            vec!["layers.base.pad.x.mouse"],
+            "left",
+            "left",
+        ),
+        (
+            "error-unknown-input",
+            vec!["layers.base.pad.dpad_upp"],
+            "dpad_up",
+            "dpad_up",
+        ),
+        ("error-wrong-type", vec!["layers.base.pad.x.key"], "", ""),
+        (
+            "error-curve-order",
+            vec!["layers.base.pad.right_stick.pointer.curve_px_per_s.points[1][0]"],
+            "",
+            "",
+        ),
+    ] {
+        let file = format!(
+            "{}/tests/fixtures/{fixture}.yaml",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let (code, output) = run(&["check", &file], &[]);
+        assert_eq!(code, 2);
+        let errors = output[0]["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), paths.len(), "{fixture}: {errors:?}");
+        for path in paths {
+            let e = errors.iter().find(|e| e["path"] == path).unwrap();
+            assert!(
+                e["message"].as_str().unwrap().chars().count() < 200,
+                "{fixture}"
+            );
+            assert!(e["line"].as_u64().unwrap() > 0);
+            assert!(e["column"].as_u64().unwrap() > 0);
+            if !choice.is_empty() {
+                let expected = e["expected"].as_array().unwrap();
+                assert!(expected.len() <= 20);
+                assert_eq!(expected[0], choice);
+                assert_eq!(e["hint"], format!("did you mean {hint:?}?"));
+            }
+        }
+        if fixture == "broken" {
+            for (path, line, column, bad, best) in [
+                ("layers.base.pad.x.kye", 23, 11, "kye", "key"),
+                ("layers.base.pad.dpad_up.key", 29, 17, "Upp", "Up"),
+                ("apps[1].layer", 94, 29, "satisfactroy", "satisfactory"),
+            ] {
+                let e = errors.iter().find(|e| e["path"] == path).unwrap();
+                assert_eq!(e["line"], line);
+                assert_eq!(e["column"], column);
+                assert!(e["message"].as_str().unwrap().contains(bad));
+                assert_eq!(e["expected"][0], best);
+                assert_eq!(e["hint"], format!("did you mean {best:?}?"));
+            }
+        }
+        if fixture == "error-unknown-key" {
+            assert_eq!(
+                errors[0]["message"],
+                "unknown key name \"Upp\" in chord \"Upp\""
+            );
+        }
+    }
+}

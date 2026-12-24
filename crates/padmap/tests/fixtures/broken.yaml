@@ -1,0 +1,95 @@
+# padmap config for a GPD WIN Mini 2024 on KDE Plasma 6 (Wayland).
+# A port of the Input Remapper presets in use until Dec 2026: same buttons, same speeds.
+version: 1
+tick_hz: 250
+
+devices:
+  pad:
+    kind: gamepad
+    match: {name: "Microsoft X-Box 360 pad"}
+  back:
+    # The two back buttons send SysRq (L4) and Pause (R4) on the second interface of the built-in
+    # keyboard. The keyboard itself is ".../input0" and is not matched.
+    kind: keys
+    match: {name: "  Mouse for Windows", phys: "*/input1"}
+
+default_layer: base
+
+layers:
+  base:
+    pad:
+      a: {mouse: left}
+      b: {mouse: right}
+      x: {kye: Ctrl+W}                 # close the tab
+      y: {mouse: side}                 # back
+      rs: {mouse: middle}
+      lb: {key: Meta+Left}             # Kiri: column left
+      rb: {key: Meta+Right}            # Kiri: column right
+      guide: {key: Ctrl+F9}            # KWin: Window View
+      dpad_up: {key: Upp}
+      dpad_down: {key: Down}
+      dpad_left: {key: Left}
+      dpad_right: {key: Right}
+      # Triggers scroll: the deeper the press, the faster. 0.5 notch/s at 2%, 40 notch/s from 90%.
+      lt:
+        scroll: {direction: up, dead_zone: 0.02, outer_dead_zone: 0.10,
+                 curve_notches_per_s: {power: 2, min: 0.5, max: 40}}
+      rt:
+        scroll: {direction: down, dead_zone: 0.02, outer_dead_zone: 0.10,
+                 curve_notches_per_s: {power: 2, min: 0.5, max: 40}}
+      left_stick:
+        scroll:
+          vertical: {dead_zone: 0.05, curve_notches_per_s: {expo: 0.75, max: 40}}
+          horizontal: {dead_zone: 0.15, curve_notches_per_s: {expo: 0.75, max: 40}, invert: true}
+      # Right stick: a fine zone up to 84% tilt, then fast. The points are the speeds measured on
+      # screen on 22 Dec 2026 with the Input Remapper presets.
+      right_stick:
+        pointer:
+          dead_zone: 0.002
+          curve_px_per_s:
+            points: [[0.01, 0], [0.05, 0.3], [0.10, 0.7], [0.20, 2.3], [0.30, 5.0], [0.40, 10],
+                     [0.50, 18], [0.60, 28], [0.70, 44], [0.80, 64], [0.84, 72], [0.86, 196],
+                     [0.88, 352], [0.90, 608], [0.92, 962], [0.94, 1418], [0.96, 2026],
+                     [0.98, 2932], [1.00, 2938]]
+    back:
+      sysrq: {key: Meta+Minus}         # L4: Kiri column 10% narrower
+      pause: {key: Meta+Equal}         # R4: Kiri column 10% wider
+
+  # Apps that ignore Ctrl+W: X closes the window through KWin.
+  close_window:
+    extends: base
+    pad:
+      x: {kwin: Window Close}
+
+  satisfactory:
+    pad:
+      a: {key: E}
+      b: {key: Esc}
+      x: {mouse: middle}
+      y: {key: Alt}
+      back: {key: LeftBrace}
+      guide: {key: RightBrace}
+      ls: {key: Shift}
+      lb: {mouse: right}
+      rb: {mouse: left}
+      dpad_up: {key: Tab}
+      dpad_down: {key: O}
+      dpad_left: {key: Q}
+      dpad_right: {key: M}
+      lt: {key: Ctrl, threshold: 0.10}
+      rt: {key: Space, threshold: 0.10}
+      left_stick:
+        directions: {threshold: 0.25, up: {key: W}, down: {key: S}, left: {key: A}, right: {key: D}}
+      right_stick:
+        pointer:
+          dead_zone: 0.244
+          invert_y: true
+          curve_px_per_s: {expo: 0.6, max: 600}
+    back:
+      sysrq: {key: Meta+Minus}
+      pause: {key: Meta+Equal}
+
+apps:
+  - {app: systemsettings, layer: close_window}
+  - {app: steam_app_526870, layer: satisfactroy}
+  - {app: "steam_app_*", layer: passthrough}

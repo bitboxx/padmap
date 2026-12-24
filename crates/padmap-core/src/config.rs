@@ -15,6 +15,14 @@ pub struct ConfigError {
     pub line: usize,
     pub column: usize,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+    #[serde(skip)]
+    schema_error: bool,
+    #[serde(skip)]
+    aggregate: bool,
 }
 #[derive(Default)]
 struct Tree {
@@ -37,7 +45,11 @@ impl Reader {
             path: path.into(),
             line: m.line(),
             column: m.col() + 1,
-            message: message.into(),
+            message: short(message),
+            expected: None,
+            hint: None,
+            schema_error: false,
+            aggregate: false,
         });
     }
     fn node(&mut self, path: String) -> Value {
@@ -111,7 +123,11 @@ pub fn parse(text: &str) -> Result<Config, Vec<ConfigError>> {
             path: "$".into(),
             line: e.marker().line(),
             column: e.marker().col() + 1,
-            message: e.to_string(),
+            message: short(&e.to_string()),
+            expected: None,
+            hint: None,
+            schema_error: false,
+            aggregate: false,
         }]);
     }
     let mut r = Reader {
@@ -126,6 +142,10 @@ pub fn parse(text: &str) -> Result<Config, Vec<ConfigError>> {
             line: 1,
             column: 1,
             message: "expected one YAML mapping".into(),
+            expected: None,
+            hint: None,
+            schema_error: false,
+            aggregate: false,
         }]);
     }
     let value = r.node(String::new());
@@ -140,10 +160,15 @@ pub fn parse(text: &str) -> Result<Config, Vec<ConfigError>> {
             line: 1,
             column: 1,
             message: "expected exactly one YAML document".into(),
+            expected: None,
+            hint: None,
+            schema_error: false,
+            aggregate: false,
         });
     }
     validate_structure(&value, &schema(), &schema(), "", &mut r.errors, &r.marks);
     validate_semantics(&value, &mut r.errors, &r.marks);
+    improve_errors(&value, &mut r.errors);
     if r.errors.is_empty() {
         Ok(Config(value))
     } else {
@@ -210,7 +235,31 @@ fn validate_structure(
     }
     let validator = jsonschema::validator_for(&local).expect("schema fragment");
     for e in validator.iter_errors(v) {
-        add_error(errors, marks, p, &e.to_string());
+        let message = if s.get("pattern").is_some() && v.is_string() {
+            format!("invalid key chord {v}; use key names joined by +")
+        } else if s.get("enum").is_some() {
+            if p.ends_with(".mouse") {
+                format!("unknown mouse button {v}")
+            } else {
+                format!("unknown value {v}")
+            }
+        } else {
+            e.to_string()
+        };
+        add_error(errors, marks, p, &message);
+        let error = errors.last_mut().unwrap();
+        error.schema_error = true;
+        error.aggregate = s.get("oneOf").is_some() || s.get("anyOf").is_some();
+        if let Some(choices) = s["enum"].as_array() {
+            suggest(
+                error,
+                v.as_str().unwrap_or(""),
+                choices
+                    .iter()
+                    .map(|v| v.as_str().unwrap_or("").to_string())
+                    .collect(),
+            );
+        }
     }
     if let Some(o) = v.as_object() {
         for (k, value) in o {
@@ -222,7 +271,16 @@ fn validate_structure(
             if let Some(child) = s["properties"].get(k) {
                 validate_structure(value, child, root, &path, errors, marks);
             } else if s["additionalProperties"] == false {
-                add_error(errors, marks, &path, "unknown field");
+                add_error(errors, marks, &path, &format!("unknown field {k:?}"));
+                suggest(
+                    errors.last_mut().unwrap(),
+                    k,
+                    s["properties"]
+                        .as_object()
+                        .into_iter()
+                        .flat_map(|o| o.keys().cloned())
+                        .collect(),
+                );
             } else if s["additionalProperties"].is_object() {
                 validate_structure(
                     value,
@@ -269,9 +327,114 @@ fn add_error(
         },
         line: pos.0,
         column: pos.1,
-        message: message.into(),
+        message: short(message),
+        expected: None,
+        hint: None,
+        schema_error: false,
+        aggregate: false,
     });
 }
+
+fn short(message: &str) -> String {
+    if message.chars().count() < 200 {
+        message.into()
+    } else {
+        message.chars().take(196).chain("...".chars()).collect()
+    }
+}
+
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<_> = b.to_lowercase().chars().collect();
+    let mut row: Vec<_> = (0..=b.len()).collect();
+    for (i, a) in a.to_lowercase().chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, b) in b.iter().enumerate() {
+            let old = row[j + 1];
+            row[j + 1] = (diagonal + usize::from(a != *b))
+                .min(row[j] + 1)
+                .min(old + 1);
+            diagonal = old;
+        }
+    }
+    row[b.len()]
+}
+
+fn suggest(error: &mut ConfigError, bad: &str, mut choices: Vec<String>) {
+    choices.sort_by_cached_key(|s| (distance(bad, s), s.clone()));
+    choices.dedup();
+    choices.truncate(20);
+    if let Some(first) = choices.first()
+        && distance(bad, first) <= 2
+    {
+        error.hint = Some(format!("did you mean {first:?}?"));
+    }
+    error.expected = Some(choices);
+}
+
+fn key_choices() -> Vec<String> {
+    crate::key_names::KEY_NAMES
+        .iter()
+        .copied()
+        .chain(["CTRL", "SHIFT", "ALT", "META"])
+        .map(|s| {
+            let mut s = s.to_lowercase();
+            s[..1].make_ascii_uppercase();
+            s
+        })
+        .collect()
+}
+
+fn at_path<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
+    let mut current = v;
+    for part in path.split(['.', '[', ']']).filter(|p| !p.is_empty()) {
+        current = if current.is_array() {
+            current.get(part.parse::<usize>().ok()?)?
+        } else {
+            current.get(part)?
+        };
+    }
+    Some(current)
+}
+
+fn improve_errors(v: &Value, errors: &mut Vec<ConfigError>) {
+    let keep: Vec<_> = errors
+        .iter()
+        .map(|e| {
+            !e.schema_error
+                || !errors.iter().any(|other| {
+                    !std::ptr::eq(e, other)
+                        && ((!other.schema_error && e.path == other.path)
+                            || (e.aggregate
+                                && (other.path.starts_with(&format!("{}.", e.path))
+                                    || other.path.starts_with(&format!("{}[", e.path)))))
+                })
+        })
+        .collect();
+    let mut i = 0;
+    errors.retain(|_| {
+        let retain = keep[i];
+        i += 1;
+        retain
+    });
+    for e in errors.iter_mut() {
+        let value = at_path(v, &e.path).and_then(Value::as_str).unwrap_or("");
+        let field = e.path.rsplit('.').next().unwrap_or("");
+        let (bad, choices) = match e.message.as_str() {
+            "unknown layer" | "unknown parent layer" => (value.to_string(), v["layers"].as_object().into_iter().flat_map(|o| o.keys().cloned()).chain((e.message == "unknown layer").then(|| "passthrough".into())).collect()),
+            "unknown device" => (field.to_string(), v["devices"].as_object().into_iter().flat_map(|o| o.keys().cloned()).collect()),
+            "unknown gamepad input" => (field.to_string(), "a b x y lb rb back start guide ls rs dpad_up dpad_down dpad_left dpad_right lt rt left_stick right_stick".split_whitespace().map(str::to_string).collect()),
+            "unknown evdev key" => (field.to_string(), key_choices()),
+            m if m.starts_with("unknown key name ") => (value.split('+').find(|k| key_code(k).is_none()).unwrap_or(value).to_string(), key_choices()),
+            _ => continue,
+        };
+        if !e.message.starts_with("unknown key name ") {
+            e.message = short(&format!("{} {bad:?}", e.message));
+        }
+        suggest(e, &bad, choices);
+    }
+}
+
 pub fn key_code(s: &str) -> Option<String> {
     let s = s.to_uppercase();
     let s = s.strip_prefix("KEY_").unwrap_or(&s);
@@ -391,9 +554,12 @@ fn validate_semantics(
     fn walk(v: &Value, p: &str, err: &mut impl FnMut(&str, &str), exists: &impl Fn(&str) -> bool) {
         if let Some(o) = v.as_object() {
             if let Some(k) = o.get("key").and_then(Value::as_str) {
-                for k in k.split('+') {
-                    if key_code(k).is_none() {
-                        err(&format!("{p}.key"), "unknown evdev key in chord");
+                for name in k.split('+') {
+                    if key_code(name).is_none() {
+                        err(
+                            &format!("{p}.key"),
+                            &format!("unknown key name {name:?} in chord {k:?}"),
+                        );
                     }
                 }
             }

@@ -1,0 +1,6 @@
+version: 1
+devices: {pad: {kind: gamepad, match: {name: virtual}}}
+layers:
+  base:
+    pad:
+      x: {kye: W}
